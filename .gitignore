@@ -8,4 +8,11 @@ package-lock.json
 !/README.md
 !/CLAUDE.md
 /.claude/*.local.json
+/.claude/skills
+
+# OpenSpec: active changes and drafts are local working files; the main specs and the archive are committed.
+/openspec/changes/*
+!/openspec/changes/archive/
+/openspec/drafts/
+
 /sandbox/

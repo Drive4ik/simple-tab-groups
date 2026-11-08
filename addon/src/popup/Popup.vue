@@ -113,7 +113,7 @@ export default {
             }
         },
         section() {
-            this.multipleTabIds = [];
+            this.clearTabSelection();
         },
         groupToEdit(groupToEdit) {
             if (!groupToEdit) {
@@ -158,6 +158,9 @@ export default {
             });
 
             return filteredGroups;
+        },
+        filteredNonArchiveGroups() {
+            return this.filteredGroups.filter(group => !group.isArchive);
         },
         syncTitle() {
             let result = this.lang('syncStart');
@@ -338,43 +341,17 @@ export default {
 
         clickOnTab(event, tab, group) {
             if (event.ctrlKey || event.metaKey) {
-                if (this.multipleTabIds.includes(tab.id)) {
-                    this.multipleTabIds.splice(this.multipleTabIds.indexOf(tab.id), 1);
-                } else {
-                    this.multipleTabIds.push(tab.id);
-                }
+                this.toggleTabSelection(tab);
             } else if (event.shiftKey) {
-                if (this.multipleTabIds.length) {
-                    let tabs = [];
+                let tabs = [];
 
-                    if (SECTION_SEARCH === this.section) {
-                        tabs = this.filteredGroups.flatMap(group => group.filteredTabs);
-                    } else {
-                        tabs = group ? group.tabs : this.unSyncTabs;
-                    }
-
-                    const tabIds = tabs.map(Tabs.extractId),
-                        tabIndex = tabIds.indexOf(tab.id),
-                        lastTabIndex = tabIds.indexOf(this.multipleTabIds.findLast(tabId => tabIds.includes(tabId)));
-
-                    if (-1 === lastTabIndex) {
-                        this.multipleTabIds.push(tab.id);
-                    } else if (tabIndex !== lastTabIndex) {
-                        const multipleTabIndex = this.multipleTabIds.indexOf(tabIds[lastTabIndex]);
-
-                        for (let i = Math.min(tabIndex, lastTabIndex), maxIndex = Math.max(tabIndex, lastTabIndex); i <= maxIndex; i++) {
-                            if (!this.multipleTabIds.includes(tabIds[i])) {
-                                if (tabIndex > lastTabIndex) {
-                                    this.multipleTabIds.push(tabIds[i]);
-                                } else {
-                                    this.multipleTabIds.splice(multipleTabIndex, 0, tabIds[i]);
-                                }
-                            }
-                        }
-                    }
+                if (SECTION_SEARCH === this.section) {
+                    tabs = this.filteredNonArchiveGroups.flatMap(group => group.filteredTabs);
                 } else {
-                    this.multipleTabIds.push(tab.id);
+                    tabs = group ? group.tabs : this.unSyncTabs;
                 }
+
+                this.selectTabRange(tabs, tab);
             } else {
                 this.applyGroup(group, tab, event.key === 'Enter');
             }
@@ -391,7 +368,7 @@ export default {
                 return;
             }
 
-            this.multipleTabIds = [];
+            this.clearTabSelection();
 
             const isCurrentGroup = group === this.currentGroup;
 
@@ -631,7 +608,7 @@ export default {
         },
 
         selectFirstItemOnSearch() {
-            const groups = this.filteredGroups.filter(group => !group.isArchive);
+            const groups = this.filteredNonArchiveGroups;
 
             if (!groups.length) {
                 return;
@@ -678,7 +655,7 @@ export default {
     id="stg-popup"
     :class="['no-outline', {'edit-group-popup': !!groupToEdit || openEditDefaultGroup, 'is-sidebar': PAGES.isSidebar}]"
     @contextmenu="mainContextMenu"
-    @click="multipleTabIds = []"
+    @click="clearTabSelection()"
     @wheel.ctrl.prevent
 
     tabindex="-1"

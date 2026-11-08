@@ -213,35 +213,9 @@ export default {
 
         async clickOnTab(event, tab, group) {
             if (event.ctrlKey || event.metaKey) {
-                if (this.multipleTabIds.includes(tab.id)) {
-                    this.multipleTabIds.splice(this.multipleTabIds.indexOf(tab.id), 1);
-                } else {
-                    this.multipleTabIds.push(tab.id);
-                }
+                this.toggleTabSelection(tab);
             } else if (event.shiftKey) {
-                if (this.multipleTabIds.length) {
-                    const tabIds = group ? group.filteredTabs.map(Tabs.extractId) : this.filteredUnSyncTabs.map(Tabs.extractId),
-                        tabIndex = tabIds.indexOf(tab.id),
-                        lastTabIndex = tabIds.indexOf(this.multipleTabIds.findLast(tabId => tabIds.includes(tabId)));
-
-                    if (-1 === lastTabIndex) {
-                        this.multipleTabIds.push(tab.id);
-                    } else if (tabIndex !== lastTabIndex) {
-                        const multipleTabIndex = this.multipleTabIds.indexOf(tabIds[lastTabIndex]);
-
-                        for (let i = Math.min(tabIndex, lastTabIndex), maxIndex = Math.max(tabIndex, lastTabIndex); i <= maxIndex; i++) {
-                            if (!this.multipleTabIds.includes(tabIds[i])) {
-                                if (tabIndex > lastTabIndex) {
-                                    this.multipleTabIds.push(tabIds[i]);
-                                } else {
-                                    this.multipleTabIds.splice(multipleTabIndex, 0, tabIds[i]);
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    this.multipleTabIds.push(tab.id);
-                }
+                this.selectTabRange(group ? group.filteredTabs : this.filteredUnSyncTabs, tab);
             } else if (group) {
                 this.applyGroup(group, tab);
             } else if (this.isCurrentWindowIsNormal) {
@@ -335,7 +309,7 @@ export default {
                     this.$emit('drag-moving', this.dragData.data.item, false);
 
                     if (1 === this.multipleTabIds.length) {
-                        this.multipleTabIds = [];
+                        this.clearTabSelection();
                     }
 
                     this.dragData = null;
@@ -357,7 +331,7 @@ export default {
 
 <div id="stg-manage" class="is-flex is-flex-direction-column" tabindex="-1"
     @contextmenu="['INPUT', 'TEXTAREA'].includes($event.target.nodeName) ? null : $event.preventDefault()"
-    @click="multipleTabIds = []"
+    @click="clearTabSelection()"
     @keydown.esc="closeThisWindow"
     @keydown.f3.stop.prevent="setFocusOnSearch"
     >

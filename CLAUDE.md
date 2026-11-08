@@ -63,6 +63,7 @@ fact.
 │   └── dist-zip/           # The zip archives for publishing (not in git)
 ├── docs/                   # DESIGN-*.md — how the add-on is built; BEHAVIOR-*.md — measured facts of the browser; BEHAVIOR-NOTATION.md — how a fact and a test are written
 ├── host/                   # The native messaging host: backups into any folder (Pascal, Windows only)
+├── openspec/               # OpenSpec: config.yaml — how the artifacts of a change are written; specs/ — what the add-on promises, as built (English); changes/archive/ — the finished changes (English); an active change in changes/ is local (not in git)
 ├── plugins/                # The companion plugins — separate small add-ons (the list — README.md)
 ├── sandbox/                # Temporary scripts and data of the assistant (not in git)
 ├── test-addon/             # The throwaway add-on for the browser behavior tests (how to run — its README.md)
@@ -137,6 +138,8 @@ the `&&=`/`||=`/`??=` operators, `Promise.allSettled()` and so on.
   `HACK`, `FIXME`, `TODO`, `[ ]`, `[x]`.
 - The names of variables, functions and modules are simple, say what they hold, and follow the
   style of the add-on.
+- One `const` or `let` declares one variable: no lists joined by commas, in the head of a `for`
+  as well.
 - The name of a method names the action and is clear without context: inside the module and
   outside, should it ever be exported. Words like `normalize` do not say what the method does to
   its argument.

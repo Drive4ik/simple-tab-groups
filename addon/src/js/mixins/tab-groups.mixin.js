@@ -39,6 +39,7 @@ export default {
             groups: [],
 
             multipleTabIds: [],
+            tabSelectionAnchorId: null,
             unSyncTabs: [],
 
             dragData: null,
@@ -231,7 +232,7 @@ export default {
 
             this.groups = groups.map(this.mapGroup, this);
 
-            this.multipleTabIds = [];
+            this.clearTabSelection();
         },
         async loadUnsyncedTabs({windows = null, windowId = null} = {}) {
             if (!windowId || this.currentWindow?.id === windowId) {
@@ -351,6 +352,55 @@ export default {
         },
 
         // tabs and groups actions
+        toggleTabSelection(tab) {
+            const index = this.multipleTabIds.indexOf(tab.id);
+
+            if (index === -1) {
+                this.multipleTabIds.push(tab.id);
+                this.tabSelectionAnchorId = tab.id;
+            } else {
+                this.multipleTabIds.splice(index, 1);
+            }
+        },
+        selectTabRange(tabs, tab) {
+            const tabIds = tabs.map(Tabs.extractId);
+            const tabIndex = tabIds.indexOf(tab.id);
+
+            if (tabIndex === -1) {
+                throw new Error(`selectTabRange: the tab ${tab.id} is not in the list`);
+            }
+
+            let anchorIndex = this.multipleTabIds.includes(this.tabSelectionAnchorId)
+                ? tabIds.indexOf(this.tabSelectionAnchorId)
+                : -1;
+
+            if (anchorIndex === -1) {
+                const activeTabs = tabs.filter(tab => tab.active);
+                const anchorTab = activeTabs.find(tab => tab.windowId === this.currentWindow?.id)
+                    ?? (activeTabs.length === 1 ? activeTabs[0] : null);
+
+                anchorIndex = anchorTab ? tabIds.indexOf(anchorTab.id) : -1;
+            }
+
+            if (anchorIndex === -1) {
+                this.multipleTabIds.push(tab.id);
+                this.tabSelectionAnchorId = tab.id;
+                return;
+            }
+
+            const firstIndex = Math.min(anchorIndex, tabIndex);
+            const lastIndex = Math.max(anchorIndex, tabIndex);
+
+            for (let i = firstIndex; i <= lastIndex; i++) {
+                if (!this.multipleTabIds.includes(tabIds[i])) {
+                    this.multipleTabIds.push(tabIds[i]);
+                }
+            }
+        },
+        clearTabSelection() {
+            this.multipleTabIds = [];
+            this.tabSelectionAnchorId = null;
+        },
         getTabIdsForMove(tabId) {
             if (tabId && !this.multipleTabIds.includes(tabId)) {
                 this.multipleTabIds.push(tabId);
@@ -358,7 +408,7 @@ export default {
 
             const tabs = [...this.multipleTabIds];
 
-            this.multipleTabIds = [];
+            this.clearTabSelection();
 
             return tabs;
         },

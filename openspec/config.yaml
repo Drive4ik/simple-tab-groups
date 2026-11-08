@@ -1,0 +1,78 @@
+schema: spec-driven
+
+context: |
+  Project: Simple Tab Groups (STG), a Firefox extension: `addon/` is the add-on,
+  `plugins/` the companion plugins, `host/` the native messaging host, `test-addon/`
+  the throwaway add-on that measures the browser. Read CLAUDE.md first: the rules of
+  the code, the terms and the map of the docs. Before planning read `docs/DESIGN-*.md`
+  in full: the add-on is one whole, and a change touches more of it than its name
+  says. Nothing about the browser is invented: a fact is a § of `docs/BEHAVIOR-*.md`,
+  or a test for `test-addon/` that the user runs.
+
+  Language policy:
+  - The artifacts of an active change (proposal, design, tasks and delta specs under
+    openspec/changes/<name>/) are written in the language picked by the first rule that
+    gives an answer: the language the user writes in during the current session; the
+    language of CLAUDE.local.md; English.
+  - Main specs in openspec/specs/ and archived changes in openspec/changes/archive/
+    are always in English.
+  - Requirement names (### Requirement:) and scenario names (#### Scenario:) are
+    always in English in every file and must match the main specs exactly.
+  - Structural headings, WHEN/THEN/AND and SHALL/MUST stay in English. Identifiers
+    (option keys, storage keys, message actions, permissions, paths, urls) are never
+    translated.
+
+  Links: in the artifacts of an active change every file named is a markdown link
+  from the root of the repository with a leading slash,
+  `[tab-groups.mixin.js](/addon/src/js/mixins/tab-groups.mixin.js)`, and every
+  function or method named is a link to its line, read from the file at the time of
+  writing, `[clickOnTab](/addon/src/popup/Popup.vue#L339)`. The line is a snapshot: it
+  is not updated when later edits move the code. Main specs and archived changes keep
+  the links to files and drop the line anchors: a function stays a link to its file.
+
+  Specs describe the observable behavior of the add-on: what the user sees in the
+  popup, the sidebar, the manager, the options page, the tab strip and the button of
+  the add-on; the notifications; what the add-on keeps in its storage, its backups and
+  the cloud; the messages to the plugins and to other extensions; what happens when the
+  browser refuses; and what a module promises to the modules and add-ons that call it:
+  what it takes, what it guarantees, what it refuses. How it is done inside, the
+  queues, the `params` keys, the handlers, the shape of the data in memory, belongs to
+  design.md, never to a spec. Capabilities are flat kebab-case directories under
+  openspec/specs/, named by an area of the add-on as the user knows it (groups,
+  sub-groups, cloud-sync, backups, ...), never by a module. A capability with no main
+  spec yet gets only the requirements the change adds or changes: the spec grows
+  change by change.
+
+rules:
+  proposal:
+    - State what is out of scope.
+    - "Say what the user will see: in the popup, in the tab strip, in the groups, on the button of the add-on, in the notifications. For a change under the hood say so, and name what must stay as it is."
+    - "End with a `## Findings` section: what you noticed along the way and did not decide on your own, each a checkbox `- [ ]` with a question or a proposal: a doubt about the intent of a piece of code, a defect or a duplication outside the request. The user ticks what joins this change; a ticked item is folded into What Changes, the specs and the tasks, an unticked one is not done in this change."
+  specs:
+    - One behavior per requirement; edge cases and failures are scenarios of it.
+    - "Every scenario is a test case: write it so a test can be named after it and assert its THEN."
+    - WHEN is an action of the user, of another extension or of a caller of the module, or an event of the browser; THEN is what the add-on or the module does and what the user or the caller sees. A scenario asserts nothing about the browser itself.
+    - "A WHEN names every condition the outcome depends on, not only the action: where the user is (the page, the section), how things got into their state (how a tab was selected, whether a group is loaded), which option is on. Two scenarios with the same WHEN cannot end in different THENs. Several actions in one WHEN are a nested list under it, one action per line."
+    - "A term that needs more than a few words is defined once, in a table under `### Terms` inside `## Purpose`, and used as is after that; a short qualifier (\"with Ctrl\") is written inline every time. A new term for an existing capability is defined in the text of the requirement that introduces it and moved into the table of the main spec at sync."
+    - "When syncing delta specs into openspec/specs/: write the merged result in English, translating any prose that is not; keep the links to files and drop the line anchors (#L…); merge new terms into the `### Terms` table of the main spec."
+  design:
+    - Name the modules (addon/src/js/*.js, addon/src/background.js), the queues, the `params` keys and the events the change touches, and the sections of docs/DESIGN-*.md that change with it.
+    - A decision that rests on a behavior of the browser cites its § in docs/BEHAVIOR-*.md. An unmeasured behavior is not assumed; it goes under Open Questions, the first task is the test that measures it (test-addon/, docs/BEHAVIOR-NOTATION.md), and the design is revised once the fact is in.
+    - A change of the data format names the version it belongs to and its migration entry (CLAUDE.md, "Which version is being worked on").
+  tasks:
+    - "A task group (one `##` heading of tasks.md) is one sitting of the implementing assistant: its tasks are done, the user checks them in the browser, then the next group starts."
+    - "Each task says how it is verified; a group ends with what the user checks in the browser: the action and what should be visible."
+    - A task that changes a mechanism updates its docs/DESIGN-*.md in the same task. A task that measures the browser writes the test, the user runs it, and the fact goes into docs/BEHAVIOR-*.md with its expectation in the test.
+    - A task adds; it never renames or moves what an earlier task delivered.
+
+operations:
+  apply:
+    guidance:
+      - The artifacts of the change are the plan; a task of it needs no separate plan.
+      - Work one task group (a `##` heading of tasks.md) at a time and stop after it for the user's check in the browser.
+      - Never run a git command that changes state, the build (npm run build, watch, build-zip) or ESLint; the user runs them.
+  archive:
+    guidance:
+      - Before syncing specs and moving the change, translate every artifact of the change that is not in English into English, whatever its language.
+      - In the archived change keep the links to files and drop the line anchors (#L…) from every link.
+      - 'After archiving, check that no Cyrillic remains in openspec/specs/ or in the archived change folder: `rg -nP "\p{Cyrillic}" openspec/specs openspec/changes/archive` must print nothing. Without `rg`, run `grep -rnP "\p{Cyrillic}" openspec/specs openspec/changes/archive` or another search tool, and name in the archive summary which tool ran the check.'
