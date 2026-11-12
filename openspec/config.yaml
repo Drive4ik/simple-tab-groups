@@ -43,6 +43,23 @@ context: |
   spec yet gets only the requirements the change adds or changes: the spec grows
   change by change.
 
+  Chat replies about the artifacts: when the user edited an artifact or dictated a
+  change, do not retell their edit and do not describe at length the documentation
+  edits that follow from it. One line per artifact: what is new in it. The artifacts
+  carry the detail; a long recap in the chat only slows the user's reading of them.
+  This is about the chat, not about the artifacts.
+
+  All or nothing: the artifacts of a change are one whole. An edit of one artifact - a
+  decision, a requirement, a scenario, a task, a finding - is carried in the same pass into
+  every other artifact it touches: the proposal, the design, the delta specs and the tasks.
+  No artifact is left saying the old thing next to one that says the new.
+
+  Names, not words: in the chat and in the artifacts a thing is called by its name in
+  the code - the function, the event, the key, the module (`Storage.on`,
+  `createEmitter`, `changed.<key>`) - never by a word that stands for it ("hub",
+  "emitter", "batch"). A word that is not in the code hides what it stands for and
+  has to be decoded by the reader; a name from the code is found by search.
+
 rules:
   proposal:
     - State what is out of scope.
@@ -56,6 +73,7 @@ rules:
     - "A term that needs more than a few words is defined once, in a table under `### Terms` inside `## Purpose`, and used as is after that; a short qualifier (\"with Ctrl\") is written inline every time. A new term for an existing capability is defined in the text of the requirement that introduces it and moved into the table of the main spec at sync."
     - "When syncing delta specs into openspec/specs/: write the merged result in English, translating any prose that is not; keep the links to files and drop the line anchors (#L…); merge new terms into the `### Terms` table of the main spec."
   design:
+    - "One thought is one sentence. Several thoughts are a list, one item per line, never one sentence joined by semicolons."
     - Name the modules (addon/src/js/*.js, addon/src/background.js), the queues, the `params` keys and the events the change touches, and the sections of docs/DESIGN-*.md that change with it.
     - A decision that rests on a behavior of the browser cites its § in docs/BEHAVIOR-*.md. An unmeasured behavior is not assumed; it goes under Open Questions, the first task is the test that measures it (test-addon/, docs/BEHAVIOR-NOTATION.md), and the design is revised once the fact is in.
     - A change of the data format names the version it belongs to and its migration entry (CLAUDE.md, "Which version is being worked on").
@@ -75,4 +93,5 @@ operations:
     guidance:
       - Before syncing specs and moving the change, translate every artifact of the change that is not in English into English, whatever its language.
       - In the archived change keep the links to files and drop the line anchors (#L…) from every link.
+      - "Before archiving, remove every link to TODO.md and BUGS.md and every mention of an entry of theirs (`entry 18`, `№ 51`): the entries there do not live long, so there is nothing to point at. Where the entry mattered, a few words about the task it described may stay in place of the link."
       - 'After archiving, check that no Cyrillic remains in openspec/specs/ or in the archived change folder: `rg -nP "\p{Cyrillic}" openspec/specs openspec/changes/archive` must print nothing. Without `rg`, run `grep -rnP "\p{Cyrillic}" openspec/specs openspec/changes/archive` or another search tool, and name in the archive summary which tool ran the check.'

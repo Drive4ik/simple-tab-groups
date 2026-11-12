@@ -162,6 +162,15 @@ the `&&=`/`||=`/`??=` operators, `Promise.allSettled()` and so on.
   (`'moz-extension:'`), the address of a page without the protocol in its name is `…_PAGE`
   (`'about:reader'`). A regular expression out of a constant is built with
   `new RegExp(RegExp.escape(…) + …)`.
+- An event a module raises for its subscribers is named by what happened, and its message is
+  `{action, …fields}`, the fields next to `action`. An event about a thing says what happened to
+  it, in the past tense (`added`, `updated.group`); a stage of a process is named by the stage
+  (`start.sync`, `progress.sync`, `success.sync`, `fail.sync`, `finish.sync`, as the browser names
+  the stages of a load: `loadstart`, `progress`, `loadend`). A dot narrows the subject of the event
+  (`updated.group`, `changed.<key>`, `request.sync.ui`: one thing of the kind), a colon gives another composition of
+  the data of the same event (`changed:keys`: the same change, only the names). The same name in
+  two modules carries the same fields. A handler gets its own copy of the message: what it changes
+  in it, no other handler and no module sees.
 - Structured code.
 - No duplicated code or logic — move it to one place and make it universal.
 
@@ -352,6 +361,14 @@ whole — its parts do not contradict each other, and the result of a user actio
 the rules of the add-on, not by the route it came by. A place where the parts conflict is
 reported to the developer.
 
+The formats are one as well. A kind of data, a message or an event has one shape in every place
+of the add-on: the same kind of event in two modules carries the same fields under the same
+names, and the name of an event says what its object carries. A task is looked at in the whole
+add-on, never in a bubble: a change that reaches other modules, or whose shape of data differs
+from the other implementations of the same thing, is a task of its own — every place is brought
+to one format, in the same change or as a recorded one (`TODO.md`). A refactoring leaves the
+formats more uniform than it found them, never less.
+
 ### Fix one level up
 
 A problem cannot be solved at the level where it showed up: the symptom lives there, the cause is
@@ -372,6 +389,14 @@ The logic of a module lives in the module. Outer code informs the module through
 the module decides what to do. The common place for constants is `constants.js`. A value the
 cache remembers is written by the cache only: it remembers the absence of a value too, so a write
 past it makes it a liar — `docs/DESIGN-CACHE.md`.
+
+A module takes on itself the nuances of what it wraps: the quirks of a browser API, the order and
+the shape of its events, what an absent or a repeated value means. Its callers and subscribers get
+what happened, said exactly by the name of an event, its fields and the return value, and never
+deal with the layer below. A nuance the module lets through is a defect of the module, not a rule
+its users have to learn. A new task does not bend the add-on to itself: it becomes a part of the
+add-on, the module that owns the area takes the new case the way it takes the others, and the task
+gets no path of its own around it.
 
 ### Queues and operations
 

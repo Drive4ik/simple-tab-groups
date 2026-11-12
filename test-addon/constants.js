@@ -8,6 +8,7 @@ export const PORT_URL = browser.runtime.getURL('port.html');
 export const MESSAGE_URL = browser.runtime.getURL('message.html');
 export const ORDER_URL = browser.runtime.getURL('order.html');
 export const UNLOAD_URL = browser.runtime.getURL('unload.html');
+export const STORAGE_PAGE_URL = browser.runtime.getURL('storage-page.html');
 export const CONTENT_SCRIPT_URL = browser.runtime.getManifest().content_scripts[0].matches[0].slice(0, -1);
 export const NETWORK_URL = 'https://example.com/';
 export const READER_URL = 'https://en.wikipedia.org/wiki/Main_Page';

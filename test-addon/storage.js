@@ -3,8 +3,9 @@ import {Test} from './test.js';
 export const KEY = 'testKey';
 
 // the change object property as the browser delivered it: absent, or its type and value -
-// a property present with the value undefined prints as "undefined undefined"
-const shape = (change, prop) => prop in change ? `${typeof change[prop]} ${JSON.stringify(change[prop])}` : 'absent';
+// a property present with the value undefined prints as "undefined undefined"; shared with the
+// storage page of round-25, so a page and the background print a change the same way
+export const shape = (change, prop) => prop in change ? `${typeof change[prop]} ${JSON.stringify(change[prop])}` : 'absent';
 
 export class StorageTest extends Test {
     constructor(options) {

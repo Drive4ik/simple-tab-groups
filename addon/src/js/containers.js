@@ -357,7 +357,7 @@ export async function removeTemporaryUnusedBy(tabs) {
 }
 
 export async function updateTemporaryContainerTitle(temporaryContainerTitle) {
-    using log = logger.start(updateTemporaryContainerTitle, temporaryContainerTitle);
+    using log = logger.start(updateTemporaryContainerTitle, {temporaryContainerTitle});
 
     // find temporary containers before update title
     const cookieStoreIds = Object.keys(containers).filter(cookieStoreId => isTemporary(cookieStoreId));

@@ -271,11 +271,14 @@ async function start(...rounds) {
         queue.push(...ROUNDS);
     }
 
+    // the browser of the run goes into the header of the report: a fact is as strong as the build it was measured on
+    const [{name, version}, {os}] = await Promise.all([browser.runtime.getBrowserInfo(), browser.runtime.getPlatformInfo()]);
+
     await drive({
         queue,
         index: 0,
         pending: null,
-        reports: [`# STG behavior test run`, `rounds: ${queue.join(', ')}`],
+        reports: [`# STG behavior test run`, `browser: ${name} ${version} (${os}), ${new Date().toISOString().slice(0, 10)}`, `rounds: ${queue.join(', ')}`],
         counts: {tests: 0, mismatches: 0, failed: 0, answers: 0},
         failures: [],
         settings: [],
