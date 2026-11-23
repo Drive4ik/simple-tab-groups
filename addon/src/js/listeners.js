@@ -42,8 +42,8 @@ const Listeners = {};
 
 const ON_EXTENSION_START_TIME_STORAGE_KEY = '__ext_start_time';
 const GENERATED_BACKGROUND_PAGE = '_generated_background_page.html'; // the page the browser makes for background.scripts
-const {background: BACKGROUND = {}} = browser.runtime.getManifest();
-// the manifest takes bg.html, ./bg.html and /bg.html alike, and runtime.getURL concatenates as it is: resolved as the browser does
+const BACKGROUND = browser.runtime.getManifest().background ?? {};
+// the manifest takes bg.html, ./bg.html and /bg.html alike, and runtime.getURL resolves none of them, it only drops one "/" at the start: resolved as the browser does
 const BACKGROUND_URL = new URL(BACKGROUND.page ?? BACKGROUND.service_worker ?? GENERATED_BACKGROUND_PAGE, browser.runtime.getURL(''));
 const IS_BACKGROUND_PAGE = self.location.origin + self.location.pathname === BACKGROUND_URL.href;
 
