@@ -463,6 +463,204 @@ grandchild `c2→c1` never changed. The browser does not put a pinned tab outsid
 (4 noisy tabs.onUpdated dropped: status/url/title/favIconUrl/isArticle/audible/attention)
 ```
 
+### 18. The opener `tabs.create` linked a tab to takes the focus when the tab closes, until the tab is switched away from; a link set by `tabs.update` never does; a hidden opener and an opener closed by the same call are passed over (R44.07–R44.13, R44.21, R44.22)
+
+§18 and §19 come from `round-44`, run in November 2026 on Firefox 161. The scene is
+`[p, x, c→p*, y]`: the active tab `c` points at `p`, which is not its neighbour; `x` is the tab
+that was active before `c`, and `y` stands to the right of `c`. Without a link the focus of a
+closing active tab goes to `y` (BEHAVIOR-REMOVE-TABS.md §3), so the three candidates are three
+different tabs.
+
+- **A link made by `tabs.create({openerTabId})` brings the focus to the opener.** `c` created
+  active while the third tab `x` was active (R44.07), created active while `p` itself was active,
+  the shape of a link opened in a new tab in front (R44.08), created inactive and activated later
+  from `x` (R44.09): in all three `tabs.remove(c)` activates `p`. Neither the tab that was active
+  before nor the right neighbour comes into it.
+- **A switch away from the tab ends that.** `c` created active from `p`, then `x` activated, then
+  `c` again: `tabs.remove(c)` activates `y`, the right neighbour (R44.10). `openerTabId` of `c`
+  still points at `p` at that moment — the link is there, the focus no longer follows it.
+- **A link set by `tabs.update({openerTabId})` does not bring the focus to the opener** — set on a
+  tab that was active already, or set first and the tab activated after it: the right neighbour
+  takes the focus both times (R44.11).
+- **A hidden opener is passed over**: the right neighbour takes the focus, the opener stays
+  hidden (R44.12).
+- **The opener closed by the same `tabs.remove`** is removed first and is not activated on the
+  way; the right neighbour of `c` takes the focus (R44.13).
+- **A close by the user is no different.** Ctrl+W on `c`: `p` for a link made by `tabs.create`
+  (R44.21), `y` for a link set by `tabs.update` (R44.22).
+
+The events are those of any active tab that closes: `tabs.onRemoved`, `tabs.onActivated` of the
+tab that takes the focus, with no `previousTabId`, then the resolve; no `openerTabId` update.
+
+R44.07, created active while `x` was active:
+
+| tab index | 0 | 1 | 2 | 3 |
+| - | - | - | - | - |
+| before | p | x | c→p* | y |
+| `tabs.remove(c)  // created active with openerTabId: p while x was active, closed right away` — settled 264 ms | | | | |
+| after | p* | x | y | |
+
+```text
+   10ms  tabs.onRemoved        c  isWindowClosing:false
+   10ms  tabs.onActivated      p  previous:-
+   12ms  tabs.remove resolved
+```
+
+R44.10, the same tab after a switch to `x` and back:
+
+| tab index | 0 | 1 | 2 | 3 |
+| - | - | - | - | - |
+| before | p | x | c→p* | y |
+| `tabs.remove(c)  // created active with openerTabId: p while p was active; x was activated, then c again` — settled 278 ms | | | | |
+| after | p | x | y* | |
+
+R44.11, the link set by `tabs.update`:
+
+| tab index | 0 | 1 | 2 | 3 | 4 | 5 |
+| - | - | - | - | - | - | - |
+| before | p | x | c1→p* | y | c2 | z |
+| `tabs.remove(c1)  // c1 was activated from x, then tabs.update set c1 → p` — settled 279 ms | | | | | | |
+| c1 closed | p | x | y* | c2 | z | |
+| `tabs.update(x, {active: true}); tabs.update(c2, {openerTabId: p}); tabs.update(c2, {active: true})` — settled 268 ms | | | | | | |
+| x active, c2 → p set, then c2 activated | p | x | y | c2→p* | z | |
+| `tabs.remove(c2)  // c2 → p was set while x was active, then c2 was activated` — settled 273 ms | | | | | | |
+| c2 closed | p | x | y | z* | | |
+
+R44.12, a hidden opener, and R44.13, the opener closed by the same call:
+
+| tab index | 0 | 1 | 2 | 3 |
+| - | - | - | - | - |
+| before | p(h) | x | c→p* | y |
+| `tabs.remove(c)  // its opener p is hidden` — settled 264 ms | | | | |
+| after | p(h) | x | y* | |
+
+| tab index | 0 | 1 | 2 | 3 |
+| - | - | - | - | - |
+| before | p | x | c→p* | y |
+| `tabs.remove([c, p])  // the active tab first, its opener second` — settled 263 ms | | | | |
+| after | x | y* | | |
+
+```text
+    5ms  tabs.onRemoved        p  isWindowClosing:false
+   16ms  tabs.onRemoved        c  isWindowClosing:false
+   16ms  tabs.onActivated      y  previous:-
+   17ms  tabs.remove resolved
+```
+
+Not measured: anything else that happens to the strip between the link and the close — a switch
+between two other tabs while the linked tab is not the active one, another tab created, removed
+or pinned, the linked tab becoming active because the active tab closed, the opener closed by an
+earlier call; an opener that is pinned or discarded, or was hidden before the link was made; a
+link made by `tabs.create` and then changed by `tabs.update`.
+
+### 19. Under relatedAfterCurrent the next tab created without an index for the same opener lands after the previous one; a tab without a link created at an index changes nothing; once the active tab left the opener and came back, the next one lands right after the opener again (R44.14)
+
+§2 placed the FIRST tab of an opener. The second tab created without an index for the same
+opener does not go right after the opener: it lands after the first one, so the tabs of one
+opener stand in the order they were created. A tab without an opener created at an explicit index
+right after the opener does not change that: the third tab of `p` still lands after the second.
+After the active tab went from `p` to another tab and back, the next tab of `p` lands right after
+`p`, before everything created earlier. The row after `f` tells what such a create does to the
+next tab of `p`, not whether a tab merely standing there would do the same. (Copy:
+BEHAVIOR-CREATE-TABS.md §68.)
+
+| tab index | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+| - | - | - | - | - | - | - | - | - |
+| before | p* | a | b | | | | | |
+| `tabs.create(c1, {openerTabId: p})  // no index, the first tab of p` — settled 246 ms | | | | | | | | |
+| first | p* | ➕c1→p | a | b | | | | |
+| `tabs.create(c2, {openerTabId: p})  // no index, the second tab of p` — settled 242 ms | | | | | | | | |
+| second | p* | ➕c1→p | ➕c2→p | a | b | | | |
+| `tabs.create(f, {index: 1})  // a tab without an opener, created right after p` — settled 241 ms | | | | | | | | |
+| a tab without a link after the opener | p* | ➕f | ➕c1→p | ➕c2→p | a | b | | |
+| `tabs.create(c3, {openerTabId: p})  // no index, the third tab of p` — settled 242 ms | | | | | | | | |
+| third | p* | ➕f | ➕c1→p | ➕c2→p | ➕c3→p | a | b | |
+| `tabs.update(a, {active: true}); tabs.update(p, {active: true})  // the active tab changed and came back` — settled 269 ms | | | | | | | | |
+| after a switch | p* | ➕f | ➕c1→p | ➕c2→p | ➕c3→p | a | b | |
+| `tabs.create(c4, {openerTabId: p})  // no index, the first tab of p since the switch` — settled 264 ms | | | | | | | | |
+| fourth | p* | ➕c4→p | ➕f | ➕c1→p | ➕c2→p | ➕c3→p | a | b |
+
+The opener `p` was the active tab at every create of the test. Not measured: the next tab of an
+opener that is not the active tab; after one created for it at an explicit index, after a tab of
+another opener, after a tab without a link created anywhere but right after the opener; after a
+switch of the active tab that did not start and end on the opener; and when the previous tab or
+the opener was closed, hidden, pinned or moved in between.
+
+### 20. A `-1` on a tab that tells no opener any more is still announced once, when its opener was closed or left the window; an opener that comes back does not bring the link back (R45.09, R45.10)
+
+§20 and §21 come from `round-45`, run in November 2026 on Firefox 161. A tab whose opener was closed
+(§6) or went to another window (§9) reports no `openerTabId`. The browser still keeps something of
+the old link: the first `tabs.update({openerTabId: -1})` on such a tab fires `tabs.onUpdated` with
+`openerTabId: -1`, though the tab told no opener before the call and tells none after it. The same
+call again fires nothing (R45.09). A tab pointed at another tab instead fires its one event as
+always (§3).
+
+The opener that left and came back into the window does not bring the link back: the tab it left
+behind keeps reporting no opener, and a `-1` on it is still announced (R45.10).
+
+R45.09, the opener closed:
+
+| tab index | 0 | 1 | 2 | 3 |
+| - | - | - | - | - |
+| before | x* | p | c1→p | c2→p |
+| `tabs.remove(p)  // the opener of c1 and of c2` — settled 259 ms | | | | |
+| opener closed | x* | c1 | c2 | |
+| `tabs.update(c1, {openerTabId: -1})  // c1 tells no opener since p closed` — settled 254 ms | | | | |
+| c1 cleared | x* | c1 | c2 | |
+| `tabs.update(c1, {openerTabId: -1})  // the same call again, the control` — settled 255 ms | | | | |
+| c1 cleared again | x* | c1 | c2 | |
+| `tabs.update(c2, {openerTabId: x})  // c2 tells no opener either and is pointed at another tab, the control with an event` — settled 253 ms | | | | |
+| c2 pointed at x | x* | c1 | c2→x | |
+
+```text
+    2ms  tabs.onRemoved        p  isWindowClosing:false
+    1ms  tabs.onUpdated        c1  {openerTabId: none}
+    2ms  tabs.update resolved  c1  the answer tells opener absent
+    0ms  tabs.update resolved  c1  the answer tells opener absent
+    2ms  tabs.onUpdated        c2  {openerTabId: x}
+    2ms  tabs.update resolved  c2  the answer tells opener x
+```
+
+R45.10, the opener moved to another window and back; it is not the active tab:
+
+| tab index | 0 | 1 | 2 | 3 |
+| - | - | - | - | - |
+| before (scene) | x* | p | c1→p | c2→p |
+| before (second) | s1* | | | |
+| `tabs.move(p, {windowId: second, index: -1})  // the opener of c1 and of c2 leaves, it is not the active tab` — settled 259 ms | | | | |
+| opener moved out (scene) | x* | c1 | c2 | |
+| opener moved out (second) | s1* | p | | |
+| `tabs.update(c1, {openerTabId: -1})  // c1 tells no opener since p left` — settled 254 ms | | | | |
+| c1 cleared | x* | c1 | c2 | |
+| `tabs.move(p, {windowId: scene, index: -1})  // the opener comes back, c2 was never touched` — settled 259 ms | | | | |
+| opener came back (scene) | x* | c1 | c2 | p |
+| opener came back (second) | s1* | | | |
+| `tabs.update(c2, {openerTabId: -1})  // c2, whose opener left and came back` — settled 255 ms | | | | |
+| c2 cleared | x* | c1 | c2 | p |
+
+```text
+    8ms  tabs.onDetached       p  from index:1
+    8ms  tabs.onAttached       p  to index:1  [second]
+    9ms  tabs.move resolved    p index:1 active:false hidden:false discarded:false  [second]
+    1ms  tabs.onUpdated        c1  {openerTabId: none}
+    1ms  tabs.update resolved  c1  the answer tells opener absent
+    5ms  tabs.onDetached       p  from index:1  [second]
+    5ms  tabs.onAttached       p  to index:3
+    5ms  tabs.move resolved    p index:3 active:false hidden:false discarded:false
+    1ms  tabs.onUpdated        c2  {openerTabId: none}
+    1ms  tabs.update resolved  c2  the answer tells opener absent
+(4 tabs.onUpdated dropped, only these keys were kept: openerTabId)
+```
+
+`c2` once the opener is back: opener absent.
+
+### 21. The opener `tabs.create` linked a tab to takes the focus when the tab is MOVED to another window as well (R45.02)
+
+The scene of §18, `[p, x, c→p*, y]`: `c` was created active with `openerTabId: p` while `x` was the
+active tab. `tabs.move(c, {windowId: second, index: -1})` activates `p` — not `x`, the tab that was
+active before, and not `y`, the right neighbour, which takes the focus of a moved tab without a
+link (BEHAVIOR-MOVE-TABS.md §9, R45.01). The table and the log are in BEHAVIOR-MOVE-TABS.md §9.
+
 ---
 
 ## The same round in a profile with Tree Style Tab
@@ -684,6 +882,16 @@ saved order after the links (R14.14) drew no reaction: no move, no detach.
     A pinned tab takes a fresh link and is an opener like any other tab, by `tabs.update` and by
     `tabs.create`. STG leaves all of it alone: a pinned tab is outside its groups, so such a link
     lives as long as the browser keeps it and never reaches a store.
+12. **Only a link made at creation steers the focus, and only until the tab is switched away
+    from** (§18). A link STG puts back with `tabs.update({openerTabId})` — every restore, sync and
+    transfer goes that way (Implications 1, 10) — reads the same in `tab.openerTabId` and is what
+    the tree extensions follow, but the browser does not return the focus to that opener when the
+    tab closes: the next visible tab to the right takes it. Nothing in the API brings that back,
+    and STG does not try to.
+13. **"Right after the opener" holds for the first tab only** (§19): a create without an index
+    that passes an `openerTabId` lands after the tab the same opener opened before it, until the
+    active tab changes. A create that needs an exact place passes an explicit index, which wins
+    (§2).
 
 ---
 

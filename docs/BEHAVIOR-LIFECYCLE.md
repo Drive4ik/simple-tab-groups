@@ -2,14 +2,14 @@
 
 `runtime.onInstalled`, `runtime.onUpdateAvailable` and what each storage survives across install,
 update, enable/disable, browser restart, a reload of the addon and uninstall; what a page of the
-addon can still do while the addon reloads (§9). The version system of the addon stands on these
+addon can still do while the addon reloads (§9), and what a reload leaves in `storage.session` (§10). The version system of the addon stands on these
 facts: when the stored version marker can be missing, when `previousVersion` is available to heal
 it, and which storage survives what.
 
 Install/update facts here are produced by a throwaway two-addon stand (§6), not by `test-addon/` —
 the addon under test is killed by every install and update those facts are about, so it cannot
 host a harness; their markers are `L<n>`, the format is registered in `BEHAVIOR-NOTATION.md` §4
-and §7. The shutdown facts (§8) and the reload facts (§9) are the exception: the shutdown and the
+and §7. The shutdown facts (§8) and the reload facts (§9, §10) are the exception: the shutdown and the
 reload take the addon down too, but the evidence lands in its `localStorage`, which both keep, and
 is read back after the restart, so the regular harness hosts them — their markers are the usual
 `R<round>.<test>`.
@@ -247,4 +247,41 @@ suspended:
    32ms  new background        runtime.onInstalled  {"reason":"update","previousVersion":"1.0","temporary":true}
   535ms  new background        tabs.query 500 ms later  /unload.html: 0 tab(s)
  2537ms  new background        tabs.query 2500 ms later  /unload.html: 0 tab(s)
+```
+
+## 10. `browser.runtime.reload()` empties `storage.session`: the background that starts after it finds nothing there at its first line, `storage.local` keeps its keys — R41.04
+
+§10 comes from `round-41`, run in November 2026 on Firefox 161, a temporary load of the harness.
+One key is written into `storage.session` and into `storage.local` and read back from both; then
+the harness calls `browser.runtime.reload()`. The background that starts reads both areas in the
+turn its first modules run, and again 500 ms later; the test reads them once more when the run
+continues. `storage.local` is the control: its read at the first line has to find the key, or the
+read of `storage.session` next to it proves nothing.
+
+- **`storage.session` is empty for the new background from its first line on**: the key is absent
+  2 ms after the first line, 500 ms later and when the test continues.
+- **`storage.local` keeps the key** at the same three moments.
+- The start is the one §1 describes for a reload of a temporary addon:
+  `runtime.onInstalled {reason: "update", temporary: true}`.
+
+Not measured: the Reload button of about:debugging, disable → enable, an update of an installed
+addon, a browser restart.
+
+| tab index | 0 |
+| - | - |
+| before | x* |
+| `storage.session.set and storage.local.set of {reloadProbeKey: "written before the reload"}` — settled 255 ms | |
+| after | x* |
+| `browser.runtime.reload()  // by the harness, right after the checkpoint` | |
+| after the reload | x* |
+
+```text
+   48ms  new background        the first line
+   50ms  new background        storage.session.get at the first line  absent
+   50ms  new background        runtime.onInstalled  {"reason":"update","previousVersion":"1.0","temporary":true}
+   52ms  new background        storage.local.get at the first line  string "written before the reload"
+  556ms  new background        storage.session.get 500 ms later  absent
+  556ms  new background        storage.local.get 500 ms later  string "written before the reload"
+86986ms  the test              storage.session.get after the run continued  absent
+86986ms  the test              storage.local.get after the run continued  string "written before the reload"
 ```

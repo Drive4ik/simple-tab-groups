@@ -88,10 +88,11 @@ export class ErrorsTest extends Test {
     }
 
     // there is no state table for errors: the action goes into the event log as its own line,
-    // so the shapes that follow are read under the action that produced them
+    // so the shapes that follow are read under the action that produced them; the line is written ahead of
+    // the action, so sequence() starts after it
     act(text) {
-        super.act(text);
         this.record('action', text, 0);
+        super.act(text);
     }
 
     async close() {}

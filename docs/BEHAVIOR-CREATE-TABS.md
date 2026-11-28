@@ -1764,13 +1764,14 @@ add-on waits for `windows.onCreated` and reloads the add-on.
 
 ### 56. `runtime.MessageSender` carries the id of the add-on for a page of the add-on and for its content script alike; `url` is the address of the page of the add-on for the first and the address of the web page for the second, and `envType` is `addon_child` against `content_child` — for a message and for a port alike (R31.01)
 
-§56 comes from `round-31`, run in October 2026. The senders are a page of the add-on in a tab and
+§56 comes from `round-31`, run in October 2026 and again in November 2026. The senders are a page of the add-on in a tab and
 the content script the manifest declares for `https://example.org/*`, with `all_frames` and
 `match_about_blank`, in the main frame of the page and in a frame of the same address the script
 adds to it. Each calls `runtime.sendMessage` and opens a port with `runtime.connect`; the
 background reads the sender of the message and `port.sender`, and the two are the same for every
-sender. The keys are `contextId`, `documentId`, `envType`, `frameId`, `id`, `origin`, `tab` and
-`url`. `id` is the id of the add-on for all of them: it does not tell a page of the add-on from
+sender. The keys are `contextId`, `documentId`, `envType`, `frameId`, `id`, `origin`, `tab`, `url`
+and `windowId`; the run of October 2026 had no `windowId`, the run of November 2026 on Firefox 161
+has it for every sender. `id` is the id of the add-on for all of them: it does not tell a page of the add-on from
 its content script. `url` does, and `envType` does. `frameId` is 0 for the page and for the main
 frame and another number for the frame. From the `about:blank` frame the script added to the page
 nothing arrived by either way; whether the script ran there at all, the run does not tell.
@@ -2258,6 +2259,390 @@ R38.04:
  1027ms  page reports          page: port.postMessage later - 1002 ms after the connect, port.onDisconnect fired before it: true, throws: Attempt to postMessage on disconnected port
 ```
 
+### 64. A tab created with `pinned: true` lands at the end of the pinned block under every newTabPosition, a parallel batch in the order of its calls; an explicit index is kept inside the pinned block and clamps to its end beyond it; `tabs.onCreated` already carries `pinned: true`, and `tabs.onUpdated {pinned: true}` follows it before the resolve (R44.01–R44.05)
+
+§64 to §68 come from `round-44`, run in November 2026 on Firefox 161.
+
+- **Without an index** a pinned tab goes to the end of the pinned block: index 0 in a window with
+  no pinned tab, right after the last pinned one otherwise. `atEnd`, `afterCurrent` and
+  `relatedAfterCurrent` give the same rows (R44.01–R44.03): the setting does not place a pinned
+  tab, and a parallel batch does not come out reversed under `afterCurrent`, as a batch of plain
+  tabs does (§4) — the tabs stand in the order of the calls.
+- **With an index** inside the pinned block the tab lands at that index, pushing the pinned tabs
+  after it; an index beyond the block clamps to the end of the block (R44.04) — the mirror of §13,
+  where a plain tab clamps to the first slot after the block.
+- **The events**: `tabs.onCreated` carries the final index and `pinned: true`, on `about:blank`
+  with status `complete` like any created tab (§12). `tabs.onUpdated {pinned: true}` comes right
+  after it, then the resolve. No `tabs.onMoved`: the tab is born in its place. For a tab created
+  active the `{pinned: true}` update comes BEFORE `tabs.onActivated` (R44.05, the shape of the temp
+  tab of STG).
+
+R44.02, `afterCurrent`:
+
+| tab index | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+| - | - | - | - | - | - | - | - | - |
+| before | a | b* | c | | | | | |
+| `tabs.create(pin1, {pinned: true})  // no index, the window has no pinned tab` — settled 256 ms | | | | | | | | |
+| first pinned | ➕pin1(p) | a | b* | c | | | | |
+| `tabs.create(pin2, {pinned: true})  // no index, one pinned tab is there` — settled 243 ms | | | | | | | | |
+| second pinned | ➕pin1(p) | ➕pin2(p) | a | b* | c | | | |
+| `Promise.all([create(pin3), create(pin4), create(pin5)])  // pinned, no index` — settled 528 ms | | | | | | | | |
+| parallel batch | ➕pin1(p) | ➕pin2(p) | ➕pin3(p) | ➕pin4(p) | ➕pin5(p) | a | b* | c |
+
+```text
+   10ms  tabs.onCreated        pin1  index:0 active:false pinned:true mutedInfo:{"muted":false} discarded:false url:about:blank status:complete
+   10ms  tabs.onUpdated        pin1  {pinned: true}
+   10ms  tabs.create resolved  pin1  index:0 active:false pinned:true mutedInfo:{"muted":false} discarded:false url:about:blank status:complete
+   11ms  tabs.onCreated        pin2  index:1 active:false pinned:true mutedInfo:{"muted":false} discarded:false url:about:blank status:complete
+   11ms  tabs.onUpdated        pin2  {pinned: true}
+   11ms  tabs.create resolved  pin2  index:1 active:false pinned:true mutedInfo:{"muted":false} discarded:false url:about:blank status:complete
+   12ms  tabs.onCreated        pin3  index:2 active:false pinned:true mutedInfo:{"muted":false} discarded:false url:about:blank status:complete
+   12ms  tabs.onUpdated        pin3  {pinned: true}
+   12ms  tabs.create resolved  pin3  index:2 active:false pinned:true mutedInfo:{"muted":false} discarded:false url:about:blank status:complete
+   19ms  tabs.onCreated        pin4  index:3 active:false pinned:true mutedInfo:{"muted":false} discarded:false url:about:blank status:complete
+   19ms  tabs.onUpdated        pin4  {pinned: true}
+   19ms  tabs.create resolved  pin4  index:3 active:false pinned:true mutedInfo:{"muted":false} discarded:false url:about:blank status:complete
+   23ms  tabs.onCreated        pin5  index:4 active:false pinned:true mutedInfo:{"muted":false} discarded:false url:about:blank status:complete
+   24ms  tabs.onUpdated        pin5  {pinned: true}
+   24ms  tabs.create resolved  pin5  index:4 active:false pinned:true mutedInfo:{"muted":false} discarded:false url:about:blank status:complete
+(20 tabs.onUpdated dropped, only these keys were kept: pinned/mutedInfo/hidden/discarded)
+```
+
+R44.04, an explicit index; `n4` resolved with `index: 3`:
+
+| tab index | 0 | 1 | 2 | 3 | 4 | 5 | 6 |
+| - | - | - | - | - | - | - | - |
+| before | p1*(p) | p2(p) | a | b | | | |
+| `tabs.create(n0, {pinned: true, index: 0})  // the slot of pinned p1` — settled 244 ms | | | | | | | |
+| index 0 | ➕n0(p) | p1*(p) | p2(p) | a | b | | |
+| `tabs.create(n4, {pinned: true, index: 4})  // a slot beyond the pinned block` — settled 252 ms | | | | | | | |
+| index beyond the block | ➕n0(p) | p1*(p) | p2(p) | ➕n4(p) | a | b | |
+| `tabs.create(n1, {pinned: true, index: 1})  // a slot in the middle of the pinned block` — settled 255 ms | | | | | | | |
+| index in the middle | ➕n0(p) | ➕n1(p) | p1*(p) | p2(p) | ➕n4(p) | a | b |
+
+R44.05, the temp tab of STG:
+
+| tab index | 0 | 1 | 2 | 3 |
+| - | - | - | - | - |
+| before | a* | b | h(h) | |
+| `tabs.create(temp, {url: about:blank, pinned: true, active: true, index: 0})` — settled 263 ms | | | | |
+| after | ➕temp*(p) | a | b | h(h) |
+
+```text
+   15ms  tabs.onCreated        temp  index:0 active:true pinned:true mutedInfo:{"muted":false} discarded:false url:about:blank status:complete
+   16ms  tabs.onUpdated        temp  {pinned: true}
+   16ms  tabs.onActivated      temp  previous:a
+   16ms  tabs.create resolved  temp  index:0 active:true pinned:true mutedInfo:{"muted":false} discarded:false url:about:blank status:complete
+(2 tabs.onUpdated dropped, only these keys were kept: pinned/mutedInfo/hidden/discarded)
+```
+
+Not measured: a pinned tab created with an `openerTabId`, and one created without an index while
+the active tab is a pinned one — in every run the active tab was not pinned.
+
+### 65. A tab created with `muted: true` is muted in `tabs.onCreated` already, with the id of the calling extension as the reason, and `tabs.onUpdated {mutedInfo}` follows before the resolve — for a loaded tab and for one born discarded alike (R44.06)
+
+`mutedInfo` of the created tab is `{muted: true, reason: "extension", extensionId: <the caller>}`
+in `tabs.onCreated`, in the object `tabs.create` resolves with and in every later read; one
+`tabs.onUpdated` with the same `mutedInfo` comes between the creation event and the resolve. A tab
+born discarded behaves the same and stays discarded. `muted: false` is the control: `{muted:
+false}` and no update. The sound does not change where the tab lands.
+
+| tab index | 0 | 1 | 2 | 3 | 4 |
+| - | - | - | - | - | - |
+| before | a* | b | | | |
+| `tabs.create(m1, {muted: true})` — settled 243 ms | | | | | |
+| muted | a* | b | ➕m1 | | |
+| `tabs.create(m2, {muted: true, discarded: true})` — settled 258 ms | | | | | |
+| muted and discarded | a* | b | ➕m1 | ➕m2 | |
+| `tabs.create(m3, {muted: false})  // the control` — settled 241 ms | | | | | |
+| not muted | a* | b | ➕m1 | ➕m2 | ➕m3 |
+
+```text
+    9ms  tabs.onCreated        m1  index:2 active:false pinned:false mutedInfo:{"muted":true,"reason":"extension","extensionId":"stg-behavior-tests@drive4ik"} discarded:false url:about:blank status:complete
+   10ms  tabs.onUpdated        m1  {mutedInfo: {"muted":true,"reason":"extension","extensionId":"stg-behavior-tests@drive4ik"}}
+   10ms  tabs.create resolved  m1  index:2 active:false pinned:false mutedInfo:{"muted":true,"reason":"extension","extensionId":"stg-behavior-tests@drive4ik"} discarded:false url:about:blank status:complete
+    6ms  tabs.onCreated        m2  index:3 active:false pinned:false mutedInfo:{"muted":true,"reason":"extension","extensionId":"stg-behavior-tests@drive4ik"} discarded:true url:the page of m2 status:complete
+    7ms  tabs.onUpdated        m2  {mutedInfo: {"muted":true,"reason":"extension","extensionId":"stg-behavior-tests@drive4ik"}}
+    7ms  tabs.create resolved  m2  index:3 active:false pinned:false mutedInfo:{"muted":true,"reason":"extension","extensionId":"stg-behavior-tests@drive4ik"} discarded:true url:the page of m2 status:complete
+   12ms  tabs.onCreated        m3  index:4 active:false pinned:false mutedInfo:{"muted":false} discarded:false url:about:blank status:complete
+   12ms  tabs.create resolved  m3  index:4 active:false pinned:false mutedInfo:{"muted":false} discarded:false url:about:blank status:complete
+(8 tabs.onUpdated dropped, only these keys were kept: pinned/mutedInfo/hidden/discarded)
+```
+
+Not measured: a tab created muted and active, or muted and pinned — the order of its events.
+
+### 66. `windows.create` resolves after every event of the new window — `tabs.onCreated` of each tab, `windows.onCreated`, which still tells `focused: false`, and the focus by way of no window — and before the first step of the load; a tab of a new window on a page of the add-on tells `about:blank` once more while it loads (R44.19, R44.20)
+
+Two urls in one `windows.create`, pages of the add-on (R44.19) and pages of the network (R44.20),
+with `windows.onFocusChanged` in the log and the resolve marked. The order was the same in both:
+
+1. `tabs.onCreated` of the first tab, `tabs.onActivated`, `windows.onCreated` — as in §26. The
+   window object of `windows.onCreated` tells `focused: false`.
+2. `windows.onFocusChanged` with `WINDOW_ID_NONE`, then with the id of the new window.
+3. `tabs.onCreated` of the second tab (§27).
+4. The resolve. The window of the answer tells `focused: true`, its tabs are on `about:blank` with
+   status `complete`.
+5. The load: `{status: loading}` of the first tab, `{status: complete, url: about:blank}` and
+   `{status: loading}` of the second (§27), then the urls and `{status: complete}`. A `tabs.query`
+   sent right at the resolve came back after the first three, with both tabs `loading`.
+
+On a page of the add-on each tab tells `{status: loading, url: about:blank}` before
+`{status: loading, url: <the page>}`; on a page of the network that step is not there (R44.20, and
+§26, §27). How the steps of the two tabs interleave differs from run to run.
+
+R44.19, pages of the add-on:
+
+| tab index | 0 | 1 |
+| - | - | - |
+| before (scene) | x* | |
+| before (born) | not created yet | |
+| `windows.create({url: [a, b]})  // pages of the add-on` — settled 266 ms | | |
+| after (scene) | x* | |
+| after (born) | ➕a* | ➕b |
+
+```text
+  165ms  tabs.onCreated             a  index:0 active:true pinned:false mutedInfo:{"muted":false} discarded:false url:about:blank status:complete  [born]
+  165ms  tabs.onActivated           a  previous:-  [born]
+  165ms  windows.onCreated          born  type:normal focused:false
+  183ms  windows.onFocusChanged     none
+  191ms  windows.onFocusChanged     born
+  260ms  tabs.onCreated             b  index:1 active:false pinned:false mutedInfo:{"muted":false} discarded:false url:about:blank status:complete  [born]
+  270ms  windows.create resolved    focused:true, the tabs of the answer: a* url:about:blank status:complete | b url:about:blank status:complete
+  292ms  tabs.onUpdated             a  {status: loading}  [born]
+  305ms  tabs.onUpdated             b  {status: complete, url: about:blank}  [born]
+  306ms  tabs.onUpdated             b  {status: loading}  [born]
+  307ms  tabs.query at the resolve  a* url:about:blank status:loading | b url:about:blank status:loading
+  339ms  tabs.onUpdated             a  {status: loading, url: about:blank}  [born]
+  368ms  tabs.onUpdated             b  {status: loading, url: about:blank}  [born]
+  369ms  tabs.onUpdated             a  {status: loading, url: the page of a}  [born]
+  383ms  tabs.onUpdated             b  {status: loading, url: the page of b}  [born]
+  390ms  tabs.onUpdated             a  {status: complete}  [born]
+  406ms  tabs.onUpdated             b  {status: complete}  [born]
+(6 tabs.onUpdated dropped, only these keys were kept: url/status)
+```
+
+R44.20, pages of the network:
+
+```text
+  235ms  tabs.onCreated             a  index:0 active:true pinned:false mutedInfo:{"muted":false} discarded:false url:about:blank status:complete  [born]
+  235ms  tabs.onActivated           a  previous:-  [born]
+  235ms  windows.onCreated          born  type:normal focused:false
+  260ms  windows.onFocusChanged     none
+  272ms  windows.onFocusChanged     born
+  338ms  tabs.onCreated             b  index:1 active:false pinned:false mutedInfo:{"muted":false} discarded:false url:about:blank status:complete  [born]
+  344ms  windows.create resolved    focused:true, the tabs of the answer: a* url:about:blank status:complete | b url:about:blank status:complete
+  365ms  tabs.onUpdated             a  {status: loading}  [born]
+  376ms  tabs.onUpdated             b  {status: complete, url: about:blank}  [born]
+  376ms  tabs.onUpdated             b  {status: loading}  [born]
+  377ms  tabs.query at the resolve  a* url:about:blank status:loading | b url:about:blank status:loading
+  884ms  tabs.onUpdated             b  {status: loading, url: the page of b}  [born]
+  906ms  tabs.onUpdated             a  {status: loading, url: the page of a}  [born]
+  959ms  tabs.onUpdated             a  {status: complete}  [born]
+  959ms  tabs.onUpdated             b  {status: complete}  [born]
+(3 tabs.onUpdated dropped, only these keys were kept: url/status)
+```
+
+Not measured: a window created with `focused: false`, a window on a page of another extension, a
+window of type `popup` — both runs created a normal window.
+
+### 67. `windows.update({focused: true})` on a window that is not in focus tells `windows.onFocusChanged` with its id once, before the resolve; on the window in focus it tells nothing, and `focused: false` changes nothing (R44.18)
+
+Three windows, `third` in focus. `windows.update(second, {focused: true})`: one
+`windows.onFocusChanged` with the id of `second`, no `WINDOW_ID_NONE` before it, then the resolve
+in the same millisecond; the answer tells `focused: true`. The same call again: no event, the
+resolve. `windows.update(second, {focused: false})`: no event, the answer still tells
+`focused: true`, and `second` stays the window in focus.
+
+```text
+   17ms  windows.onFocusChanged   second
+   17ms  windows.update resolved  the answer tells focused:true
+    1ms  windows.update resolved  the answer tells focused:true
+    0ms  windows.update resolved  the answer tells focused:true
+```
+
+- after focused: true - in focus once quiet: second
+- after the same call again - in focus once quiet: second
+- after focused: false - in focus once quiet: second
+
+### 68. Under relatedAfterCurrent the next tab created without an index for the same opener lands after the previous one, and right after the opener again once the active tab left the opener and came back (R44.14)
+
+The copy of BEHAVIOR-OPENER.md §19, which holds the fact and its limits; §14 is the first tab of
+an opener.
+
+| tab index | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+| - | - | - | - | - | - | - | - | - |
+| before | p* | a | b | | | | | |
+| `tabs.create(c1, {openerTabId: p})  // no index, the first tab of p` — settled 246 ms | | | | | | | | |
+| first | p* | ➕c1→p | a | b | | | | |
+| `tabs.create(c2, {openerTabId: p})  // no index, the second tab of p` — settled 242 ms | | | | | | | | |
+| second | p* | ➕c1→p | ➕c2→p | a | b | | | |
+| `tabs.create(f, {index: 1})  // a tab without an opener, created right after p` — settled 241 ms | | | | | | | | |
+| a tab without a link after the opener | p* | ➕f | ➕c1→p | ➕c2→p | a | b | | |
+| `tabs.create(c3, {openerTabId: p})  // no index, the third tab of p` — settled 242 ms | | | | | | | | |
+| third | p* | ➕f | ➕c1→p | ➕c2→p | ➕c3→p | a | b | |
+| `tabs.update(a, {active: true}); tabs.update(p, {active: true})  // the active tab changed and came back` — settled 269 ms | | | | | | | | |
+| after a switch | p* | ➕f | ➕c1→p | ➕c2→p | ➕c3→p | a | b | |
+| `tabs.create(c4, {openerTabId: p})  // no index, the first tab of p since the switch` — settled 264 ms | | | | | | | | |
+| fourth | p* | ➕c4→p | ➕f | ➕c1→p | ➕c2→p | ➕c3→p | a | b |
+
+### 69. `windows.create({tabId})` resolves after every event of the new window — `tabs.onDetached`, `tabs.onAttached`, `windows.onCreated` with `focused: false`, the focus by way of no window, `tabs.onActivated` of the moved tab with itself as the previous one; a hidden tab arrives shown with no `{hidden}` event (R45.06–R45.08)
+
+§69 comes from `round-45`, run in November 2026 on Firefox 161. The scene window is the window in
+focus. BEHAVIOR-TABGROUPS.md §17 has the same call for a member of a native group (R9.05).
+
+- **The new window has no tab of its own**: there is no `tabs.onCreated` and no `tabs.onRemoved`,
+  the moved tab is attached at index 0 and keeps its id.
+- **The order**: `tabs.onDetached`, `tabs.onAttached`, `windows.onCreated`, which still tells
+  `focused: false`; `windows.onFocusChanged` to no window and then to the new one; some 35 ms later
+  `tabs.onActivated` of the moved tab in its new window, with the moved tab itself as
+  `previousTabId`; then the resolve. The answer tells the window in focus, with the moved tab at
+  index 0, active (R45.06).
+- **When the moved tab was the active one of its window**, a `tabs.onActivated` of the tab that
+  takes the focus there — the next visible one to the right, with no `previousTabId` — comes right
+  before the `tabs.onActivated` of the moved tab (R45.07). Unlike a `tabs.move` of the active tab
+  (BEHAVIOR-MOVE-TABS.md §9), no `windows.onFocusChanged` of the window it left is told.
+- **A hidden tab arrives shown**, and no `tabs.onUpdated {hidden}` tells it (R45.08) — the reveal of
+  a cross-window `tabs.move` (BEHAVIOR-MOVE-TABS.md §1). One more
+  `windows.onFocusChanged`, of the scene window, comes before the one to no window — in each of
+  three runs of R45.08; R45.06 and R45.07 tell none. The window had the focus all along: the line
+  is what a listener that was just added is told once (§70).
+
+R45.06, a tab that is not the active one:
+
+| tab index | 0 | 1 | 2 |
+| - | - | - | - |
+| before (scene) | a* | m | b |
+| before (born) | not created yet | | |
+| `windows.create({tabId: m})  // m is not the active tab of the scene window` — settled 366 ms | | | |
+| after (scene) | a* | b | |
+| after (born) | m* | | |
+
+```text
+   91ms  tabs.onDetached          m  from index:1
+   91ms  tabs.onAttached          m  to index:0  [born]
+   91ms  windows.onCreated        born  type:normal focused:false
+  100ms  windows.onFocusChanged   none
+  105ms  windows.onFocusChanged   born
+  141ms  tabs.onActivated         m  previous:m  [born]
+  149ms  windows.create resolved  the answer tells type:normal focused:true tabs: m index:0 active:true hidden:false discarded:false  [born]
+(1 tabs.onUpdated dropped, only these keys were kept: hidden/discarded/pinned/mutedInfo/openerTabId)
+```
+
+R45.07, the active tab:
+
+| tab index | 0 | 1 | 2 |
+| - | - | - | - |
+| before (scene) | a | m* | b |
+| before (born) | not created yet | | |
+| `windows.create({tabId: m})  // m is the active tab of the scene window` — settled 265 ms | | | |
+| after (scene) | a | b* | |
+| after (born) | m* | | |
+
+```text
+   93ms  tabs.onDetached          m  from index:1
+   93ms  tabs.onAttached          m  to index:0  [born]
+   93ms  windows.onCreated        born  type:normal focused:false
+  101ms  windows.onFocusChanged   none
+  107ms  windows.onFocusChanged   born
+  141ms  tabs.onActivated         b  previous:-
+  141ms  tabs.onActivated         m  previous:m  [born]
+  150ms  windows.create resolved  the answer tells type:normal focused:true tabs: m index:0 active:true hidden:false discarded:false  [born]
+(1 tabs.onUpdated dropped, only these keys were kept: hidden/discarded/pinned/mutedInfo/openerTabId)
+```
+
+R45.08, a hidden tab:
+
+| tab index | 0 | 1 | 2 |
+| - | - | - | - |
+| before (scene) | a* | h(h) | b |
+| before (born) | not created yet | | |
+| `windows.create({tabId: h})  // h is hidden` — settled 269 ms | | | |
+| after (scene) | a* | b | |
+| after (born) | h* | | |
+
+```text
+   92ms  tabs.onDetached          h  from index:1
+   92ms  tabs.onAttached          h  to index:0  [born]
+   93ms  windows.onCreated        born  type:normal focused:false
+  101ms  windows.onFocusChanged   scene
+  104ms  windows.onFocusChanged   none
+  109ms  windows.onFocusChanged   born
+  143ms  tabs.onActivated         h  previous:h  [born]
+  151ms  windows.create resolved  the answer tells type:normal focused:true tabs: h index:0 active:true hidden:false discarded:false  [born]
+(1 tabs.onUpdated dropped, only these keys were kept: hidden/discarded/pinned/mutedInfo/openerTabId)
+```
+
+Not measured: a tab that is pinned, discarded or the last visible one of its window; a window that
+is not in focus; `focused: false` and any `type` but `normal` together with `tabId`.
+
+### 70. A listener of `windows.onFocusChanged` that was just added is told the window in focus once, at the first change of the active tab of that window, though no window gained or lost the focus (R47.01, R47.02)
+
+From `round-47`, run in November 2026 on Firefox 161; nobody touched the mouse or the keyboard.
+Five calls on the scene window `a* | b | c | d`, the same in both tests: `tabs.update` gives the
+active tab to `b`, then to `c`; `tabs.move` moves `a` and keeps the active tab; `tabs.remove` closes
+the active tab; then the test removes its listeners, adds them again, and `tabs.update` gives the
+active tab to `b`.
+
+- **The scene window is the window in focus (R47.01): `windows.onFocusChanged` with its id comes at
+  the first `tabs.update` and at the last one — the first change of the active tab after the
+  listener was added — and at no call between.** The second `tabs.update`, `tabs.move` and
+  `tabs.remove` of the active tab tell no focus. The line stands a few ms after the resolve here;
+  in other logs it stands before it.
+- **Another window is in focus (R47.02): no `windows.onFocusChanged` at all**, at none of the five
+  calls. The other events are the same.
+- **The same line in the earlier logs is this one**: each of those tests added its listeners and
+  then changed the active tab of the window in focus once — BEHAVIOR-MOVE-TABS.md §9 (R45.01–R45.03),
+  §69 (R45.08), BEHAVIOR-TABGROUPS.md §33, §36, §37 (R46.16, R46.17, R46.24, R46.25). It tells no
+  change of the focus.
+
+| tab index | 0 | 1 | 2 | 3 |
+| - | - | - | - | - |
+| before | a* | b | c | d |
+| `tabs.update(b, {active: true})  // the first change of the active tab since the listeners were added` — settled 256 ms | | | | |
+| after | a | b* | c | d |
+| `tabs.update(c, {active: true})  // the same once more` — settled 257 ms | | | | |
+| after 2 | a | b | c* | d |
+| `tabs.move(a, {index: -1})  // the active tab stays the active one` — settled 256 ms | | | | |
+| after 3 | b | c* | d | a |
+| `tabs.remove(c)  // c is the active tab` — settled 260 ms | | | | |
+| after 4 | b | d* | a | |
+| `tabs.update(b, {active: true})  // the test removed its listeners and added them again before this call` — settled 261 ms | | | | |
+| after 5 | b* | d | a | |
+
+R47.01, the scene window in focus:
+
+```text
+    3ms  tabs.onActivated        b  previous:a
+    3ms  tabs.update resolved
+    5ms  windows.onFocusChanged  scene
+    6ms  tabs.onActivated        c  previous:b
+    6ms  tabs.update resolved
+    6ms  tabs.onMoved            a  0 → 3
+    7ms  tabs.move resolved
+   13ms  tabs.onRemoved          c  isWindowClosing:false
+   14ms  tabs.onActivated        d  previous:-
+   14ms  tabs.remove resolved
+    8ms  tabs.onActivated        b  previous:d
+    9ms  tabs.update resolved
+   13ms  windows.onFocusChanged  scene
+```
+
+R47.02, another window in focus:
+
+```text
+    4ms  tabs.onActivated      b  previous:a
+    4ms  tabs.update resolved
+    8ms  tabs.onActivated      c  previous:b
+    9ms  tabs.update resolved
+    2ms  tabs.onMoved          a  0 → 3
+    3ms  tabs.move resolved
+   14ms  tabs.onRemoved        c  isWindowClosing:false
+   14ms  tabs.onActivated      d  previous:-
+   14ms  tabs.remove resolved
+    6ms  tabs.onActivated      b  previous:d
+    6ms  tabs.update resolved
+```
+
 ---
 
 ## Conclusions for the add-on
@@ -2415,6 +2800,16 @@ R38.04:
   group hidden at a switch and for a tab hidden right after its creation (`Tabs.add`,
   `createMultiple`, `recreate`) alike. A `{hidden}` event that reaches the handler without the flag
   is a foreign hide or show, and the handler unbinds the tab from its group on a foreign hide.
+- **A pinned tab is placed by the pinned block, not by the setting** (§64): the pinned tabs
+  `Tabs.createMultiple` creates without an index come out in the order of the calls, at the end of
+  the pinned block, under every newTabPosition, and the temp tab of `Tabs.createTempActiveTab`
+  (`index: 0`, pinned, active) is born at index 0 with `tabs.onUpdated {pinned: true}` ahead of its
+  `tabs.onActivated`. A handler of `tabs.onUpdated` sees that `{pinned: true}` for a tab whose
+  `tabs.onCreated` already told the pin.
+- **The events of a new window are all delivered before `windows.create` resolves, the load
+  starts after it** (§66): at the resolve every tab of the answer is on `about:blank` with status
+  `complete`, the state §26 describes, and the window object of `windows.onCreated` still says
+  `focused: false`.
 
 ## Open questions
 

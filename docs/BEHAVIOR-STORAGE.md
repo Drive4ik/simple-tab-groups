@@ -1,6 +1,6 @@
 # Reference: `browser.storage` events (`storage.onChanged`)
 
-Verified live on Firefox 156 (September 2026), §4–§6 on Firefox 160.0b5 (November 2026), with the
+Verified live on Firefox 156 (September 2026), §4–§6 on Firefox 160.0b5 and §7–§8 on Firefox 161 (November 2026), with the
 throwaway test add-on (`test-addon/`), in a clean profile with no other add-ons. Every fact here is one browser build on one machine; a claim
 is as strong as the runs cited next to it, and no stronger.
 
@@ -10,7 +10,8 @@ written — BEHAVIOR-NOTATION.md. There is no state table for storage: the event
 action as its own line, and the lines under it are the events that action caused; nothing under
 an action means no event. A line `page …` is the event as a page of the add-on got it, stamped with
 the clock of the page (§4); a line `storage.local.set … resolved` is the moment the promise of the
-write resolved in the background.
+write resolved in the background. An event whose changes object holds no key at all is printed as
+`no keys` (§8).
 
 **A new fact is appended as the next number at the end of "Verified facts". Numbers are never
 renumbered or reused** — code comments reference them by number (`docs/BEHAVIOR-STORAGE.md §1`).
@@ -214,6 +215,90 @@ background then page, page:                onChanged "background" → local.onCh
 background then page, get:                 string "page"
 ```
 
+### 7. `storage.session` reports a change the way `storage.local` does: the first write with `oldValue` present as `undefined`, the same value again as an event, a removal without `newValue`, and no event for a removal of an absent key (R25.09)
+
+The sequence of §1 and §2 on a key of `storage.session`, a boolean and then an object: every step
+gives what it gives for `storage.local`. `storage.onChanged` names the area, `areaName: "session"`,
+and `storage.session.onChanged` delivers the same change objects.
+
+```text
+    0ms  action                     storage.session.remove(testKey) while the key is absent
+    0ms  action                     storage.session.set({testKey: true}) - the first write
+    3ms  storage.onChanged          testKey  areaName:session  keys:[oldValue, newValue]  oldValue: undefined undefined  newValue: boolean true
+    3ms  storage.session.onChanged  testKey  keys:[oldValue, newValue]  oldValue: undefined undefined  newValue: boolean true
+    0ms  action                     storage.session.set({testKey: true}) - the same value again, a fresh copy
+    3ms  storage.onChanged          testKey  areaName:session  keys:[oldValue, newValue]  oldValue: boolean true  newValue: boolean true
+    4ms  storage.session.onChanged  testKey  keys:[oldValue, newValue]  oldValue: boolean true  newValue: boolean true
+    0ms  action                     storage.session.set({testKey: false}) - a changed value
+    2ms  storage.onChanged          testKey  areaName:session  keys:[oldValue, newValue]  oldValue: boolean true  newValue: boolean false
+    4ms  storage.session.onChanged  testKey  keys:[oldValue, newValue]  oldValue: boolean true  newValue: boolean false
+    0ms  action                     storage.session.remove(testKey)
+    1ms  storage.onChanged          testKey  areaName:session  keys:[oldValue]  oldValue: boolean false  newValue: absent
+    1ms  storage.session.onChanged  testKey  keys:[oldValue]  oldValue: boolean false  newValue: absent
+    0ms  action                     storage.session.remove(testKey) while the key is absent
+    0ms  action                     storage.session.set({testKey: {"a":1}}) - the first write
+    3ms  storage.onChanged          testKey  areaName:session  keys:[oldValue, newValue]  oldValue: undefined undefined  newValue: object {"a":1}
+    4ms  storage.session.onChanged  testKey  keys:[oldValue, newValue]  oldValue: undefined undefined  newValue: object {"a":1}
+    0ms  action                     storage.session.set({testKey: {"a":1}}) - the same value again, a fresh copy
+    3ms  storage.onChanged          testKey  areaName:session  keys:[oldValue, newValue]  oldValue: object {"a":1}  newValue: object {"a":1}
+    3ms  storage.session.onChanged  testKey  keys:[oldValue, newValue]  oldValue: object {"a":1}  newValue: object {"a":1}
+    0ms  action                     storage.session.set({testKey: {"a":2}}) - a changed value
+    1ms  storage.onChanged          testKey  areaName:session  keys:[oldValue, newValue]  oldValue: object {"a":1}  newValue: object {"a":2}
+    1ms  storage.session.onChanged  testKey  keys:[oldValue, newValue]  oldValue: object {"a":1}  newValue: object {"a":2}
+    0ms  action                     storage.session.remove(testKey)
+    2ms  storage.onChanged          testKey  areaName:session  keys:[oldValue]  oldValue: object {"a":2}  newValue: absent
+    3ms  storage.session.onChanged  testKey  keys:[oldValue]  oldValue: object {"a":2}  newValue: absent
+```
+
+### 8. `storage.sync` differs in two places: the first write of a key carries no `oldValue` at all, and a removal of an absent key still fires an event, with a changes object that holds no key (R25.10)
+
+The same sequence on a key of `storage.sync`, in a clean profile; whether a Firefox account signed
+in changes it was not tested.
+
+- **The first write has only `newValue`** (`keys:[newValue]`): `oldValue` is not on the change
+  object, where `storage.local` and `storage.session` have it present with the value `undefined`
+  (§1, §7).
+- **A removal of a key that is not there fires both events**, `storage.onChanged` with
+  `areaName: "sync"` and `storage.sync.onChanged`, and the changes object is empty.
+- The rest is as in §1 and §2: the same value again fires with equal `oldValue` and `newValue`, a
+  change carries both, a removal carries no `newValue`.
+
+Most events came 13–23 ms after the call, against 1–4 ms for `storage.session` in §7: a figure of
+one machine, not a rule.
+
+```text
+    0ms  action                  storage.sync.remove(testKey) while the key is absent
+    1ms  storage.onChanged       areaName:sync  no keys
+    2ms  storage.sync.onChanged  no keys
+    0ms  action                  storage.sync.set({testKey: true}) - the first write
+   20ms  storage.onChanged       testKey  areaName:sync  keys:[newValue]  oldValue: absent  newValue: boolean true
+   21ms  storage.sync.onChanged  testKey  keys:[newValue]  oldValue: absent  newValue: boolean true
+    0ms  action                  storage.sync.set({testKey: true}) - the same value again, a fresh copy
+   14ms  storage.onChanged       testKey  areaName:sync  keys:[oldValue, newValue]  oldValue: boolean true  newValue: boolean true
+   14ms  storage.sync.onChanged  testKey  keys:[oldValue, newValue]  oldValue: boolean true  newValue: boolean true
+    0ms  action                  storage.sync.set({testKey: false}) - a changed value
+   13ms  storage.onChanged       testKey  areaName:sync  keys:[oldValue, newValue]  oldValue: boolean true  newValue: boolean false
+   14ms  storage.sync.onChanged  testKey  keys:[oldValue, newValue]  oldValue: boolean true  newValue: boolean false
+    0ms  action                  storage.sync.remove(testKey)
+   13ms  storage.onChanged       testKey  areaName:sync  keys:[oldValue]  oldValue: boolean false  newValue: absent
+   13ms  storage.sync.onChanged  testKey  keys:[oldValue]  oldValue: boolean false  newValue: absent
+    0ms  action                  storage.sync.remove(testKey) while the key is absent
+    1ms  storage.onChanged       areaName:sync  no keys
+    1ms  storage.sync.onChanged  no keys
+    0ms  action                  storage.sync.set({testKey: {"a":1}}) - the first write
+    5ms  storage.onChanged       testKey  areaName:sync  keys:[newValue]  oldValue: absent  newValue: object {"a":1}
+    5ms  storage.sync.onChanged  testKey  keys:[newValue]  oldValue: absent  newValue: object {"a":1}
+    0ms  action                  storage.sync.set({testKey: {"a":1}}) - the same value again, a fresh copy
+   23ms  storage.onChanged       testKey  areaName:sync  keys:[oldValue, newValue]  oldValue: object {"a":1}  newValue: object {"a":1}
+   23ms  storage.sync.onChanged  testKey  keys:[oldValue, newValue]  oldValue: object {"a":1}  newValue: object {"a":1}
+    0ms  action                  storage.sync.set({testKey: {"a":2}}) - a changed value
+   14ms  storage.onChanged       testKey  areaName:sync  keys:[oldValue, newValue]  oldValue: object {"a":1}  newValue: object {"a":2}
+   15ms  storage.sync.onChanged  testKey  keys:[oldValue, newValue]  oldValue: object {"a":1}  newValue: object {"a":2}
+    0ms  action                  storage.sync.remove(testKey)
+   18ms  storage.onChanged       testKey  areaName:sync  keys:[oldValue]  oldValue: object {"a":2}  newValue: absent
+   20ms  storage.sync.onChanged  testKey  keys:[oldValue]  oldValue: object {"a":2}  newValue: absent
+```
+
 ---
 
 ## Conclusions for the add-on
@@ -245,6 +330,10 @@ background then page, get:                 string "page"
   follows the events ends equal to what `storage.local.get` reads, in every context, with no queue
   around the writes of single keys; two writers of one key end in last-write-wins, and the events
   report the writes in that order.
+- **The rules of `storage.local` hold for `storage.session` and not for `storage.sync`** (§7, §8):
+  the add-on listens to the events of `storage.local` only. A module that would listen to
+  `storage.sync` tells a first write by the absence of `oldValue`, where `storage.local` gives it
+  present as `undefined`, and has to take an event with no key in it.
 
 ## Open questions
 

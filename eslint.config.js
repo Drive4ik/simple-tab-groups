@@ -6,6 +6,16 @@ import globals from 'globals';
 // https://eslint.org/docs/latest/use/configure/
 
 export default defineConfig([
+    // not the code of this repository: the build output, the libraries, the sandbox of the assistant
+    {
+        ignores: [
+            'addon/dist/',
+            'addon/src/js/vue.runtime.esm.js',
+            'plugins/stg-plugin-group-notes/easymde/',
+            'sandbox/',
+        ],
+    },
+
     ...pluginVue.configs['flat/vue2-essential'],
 
     {
@@ -13,13 +23,9 @@ export default defineConfig([
             'addon/**/*.js',
             'addon/**/*.vue',
 
+            'browser-stub/**/*.js',
             'plugins/**/*.js',
             'translate/**/*.js',
-        ],
-        ignores: [
-            'addon/dist/',
-            'addon/node_modules/',
-            'addon/src/js/vue.runtime.esm.js',
         ],
         languageOptions: {
             sourceType: 'module',
@@ -35,16 +41,25 @@ export default defineConfig([
             'valid-typeof': 'error',
             // 'no-redeclare': 'error',
             'no-undef': 'error',
-            'no-unused-vars': ['warn', {ignoreUsingDeclarations: true}],
+            'no-unused-vars': ['warn', {ignoreUsingDeclarations: true, ignoreRestSiblings: true}],
             // 'no-extra-semi': 'warn',
             // 'semi': 'warn',
         },
     },
 
     {
-        files: ['addon/test/**/*.js'], // the tests run in Node, as ES modules: process and the like, no require
+        files: ['addon/test/**/*.js', 'browser-stub/**/*.js'], // the tests run in Node, as ES modules: process and the like, no require
         languageOptions: {
             globals: globals.nodeBuiltin,
+        },
+    },
+
+    {
+        files: ['plugins/stg-plugin-group-notes/popup/popup.js'], // its import of the EasyMDE library gives the global
+        languageOptions: {
+            globals: {
+                EasyMDE: 'readonly',
+            },
         },
     },
 ]);

@@ -32,7 +32,7 @@ Zip file is located in `dist-zip` folder.
 
 ### `npm run test`
 
-Run from the root of the repository: the tests in `addon/test/*.test.js` with the test runner of Node.js, no browser needed.
+Run from the root of the repository: the tests in `addon/test/*.test.js` and `browser-stub/*.test.js` with the test runner of Node.js, no browser needed. `browser-stub/` is a stub of Firefox for the tests of any add-on in Node: the tests of `addon/test/` load the real modules of this add-on into it, and its own tests check the stub itself.
 
 ## Description
 

@@ -1,4 +1,4 @@
-import {POLL_WAIT, SETTLE_TIMEOUT, NETWORK_URL, UNLOAD_URL, RELOAD_LOG_KEYS} from '../constants.js';
+import {ACTION_WAIT, POLL_WAIT, SETTLE_TIMEOUT, NETWORK_URL, UNLOAD_URL, RELOAD_LOG_KEYS} from '../constants.js';
 import {wait, until} from '../test.js';
 import {TabsTest, sceneUrl, nameFromUrl} from '../tabs.js';
 import * as Reload from '../reload.js';
@@ -20,7 +20,10 @@ suspended. Lines of different sources in one ms are marked with "=": their order
 that is there is evidence, a missing tail proves nothing (BEHAVIOR-LIFECYCLE.md §8); the reports of the page
 that reached a background are the second channel. The expectations are the facts of BEHAVIOR-LIFECYCLE.md §9.
 The own uuid is never printed. Needs the network: the scene tab is a real page, so that the reload closes the
-page of the add-on and not the window with it.`;
+page of the add-on and not the window with it. Last, storage.session across the same browser.runtime.reload():
+a key written into storage.session and into storage.local right before the reload, read by the new background
+at its first line and ${ACTION_WAIT} ms later, and by the test once the run continues; storage.local is the
+control, its read has to find the key (R41.04).`;
 
 // the scene after a reload: a window the reload closed is a fact of the round, not an abort - the
 // base reattach would stop the test before afterRestart
@@ -46,6 +49,8 @@ const PORT_PREFIX = 'reload: ';
 const OWN_ORIGIN = browser.runtime.getURL('');
 const SAME_MS = '=';
 const MESSAGE_EVENTS = ['runtime.onMessage', 'port.onMessage'];
+const WRITTEN = 'written before the reload'; // the value R41.04 writes into the storage areas
+const WRITTEN_SHOWN = `string ${JSON.stringify(WRITTEN)}`;
 const ALIVE = `backgroundPage: gives "[object Window]"; runtime.id: gives ${JSON.stringify(browser.runtime.id)}; runtime.sendMessage: gives "returned a promise"; port.postMessage: ok; Promise.reject: gives "made"`;
 
 const maskOrigins = (...origins) => text => origins.reduce((masked, origin) => masked.replaceAll(origin, '<own page>/'), text);
@@ -231,12 +236,92 @@ function expectPage(t, page) {
     t.expect('port.onDisconnect never reaches the page (§9)', hasEvent(page, 'port.onDisconnect'), false);
 }
 
-async function suspend(t, message, {reload = false} = {}) {
+async function suspend(t, message, {reload = false, storage = false} = {}) {
     t.data.ownOrigin = OWN_ORIGIN; // compared and masked after the reload, never printed
     t.data.suspendedAt = Date.now();
-    Reload.arm();
+    Reload.arm({storage});
 
     await t.restart(`open about:debugging in a window of your own, not in the scene window; ${message}`, {reload});
+}
+
+// the start the probe recorded was a reload of the add-on, not a start of the browser
+function requireReloadStart(t, fresh) {
+    t.require(
+        'the start was a reload of the add-on: runtime.onInstalled with reason update (BEHAVIOR-LIFECYCLE.md §1)',
+        Boolean(fresh?.events.some(entry => entry.event === 'runtime.onInstalled' && entry.detail.includes('"reason":"update"'))),
+        'no such event at the start - a browser restart is not a reload; re-run the round',
+    );
+}
+
+// the key of the reload probe in every area it reads, as the test reads it now
+async function storedKey() {
+    const found = [];
+
+    for (const area of Reload.STORAGE_AREAS) {
+        const stored = await browser.storage[area].get(Reload.STORAGE_KEY);
+
+        found.push([area, Object.hasOwn(stored, Reload.STORAGE_KEY) ? `${typeof stored[Reload.STORAGE_KEY]} ${JSON.stringify(stored[Reload.STORAGE_KEY])}` : 'absent']);
+    }
+
+    return found;
+}
+
+async function removeStoredKey() {
+    for (const area of Reload.STORAGE_AREAS) {
+        await browser.storage[area].remove(Reload.STORAGE_KEY);
+    }
+}
+
+// what the new background read of the key at its start, next to what the test reads now
+async function afterStorageReload(t, action) {
+    await Reload.finished;
+
+    const fresh = Reload.take();
+    const zero = t.data.reloadedAt ?? t.data.suspendedAt;
+
+    t.act(action);
+
+    if (fresh) {
+        t.record('new background', 'the first line', fresh.startedAt - zero);
+
+        for (const entry of fresh.events.filter(entry => entry.event.startsWith('storage.') || entry.event === 'runtime.onInstalled')) {
+            t.record('new background', `${entry.event}  ${entry.detail}`, entry.at - zero);
+        }
+    } else {
+        t.note('the probe of the new start never ran: no record of the first line of the new background');
+    }
+
+    const now = Object.fromEntries(await storedKey());
+
+    // on the scale of the lines above: from the reload, not from the moment the run continued
+    for (const [area, value] of Object.entries(now)) {
+        t.record('the test', `storage.${area}.get after the run continued  ${value}`, Date.now() - zero);
+    }
+
+    await removeStoredKey();
+
+    if (t.win === null) {
+        t.row('after the reload', ['(scene window gone)']);
+    } else {
+        await t.settled();
+        await t.snap('after the reload');
+    }
+
+    t.require('the add-on was reloaded exactly once while the probe was armed', t.rebirths === 1, `add-on loads while the test was suspended: ${t.rebirths} (need exactly 1); re-run the round`);
+    requireReloadStart(t, fresh);
+    t.require(
+        'the control: the new background finds the key in storage.local at its first line',
+        fresh.events.some(entry => entry.event === 'storage.local.get at the first line' && entry.detail === WRITTEN_SHOWN),
+        'the read of the probe proves nothing about storage.session',
+    );
+
+    const read = event => detailOf(fresh.events, event);
+
+    t.expect(
+        'runtime.reload() empties storage.session: the key is absent for the new background at its first line and later, and for the test; storage.local keeps it (BEHAVIOR-LIFECYCLE.md §10)',
+        [read('storage.session.get at the first line'), read(`storage.session.get ${ACTION_WAIT} ms later`), now.session, read(`storage.local.get ${ACTION_WAIT} ms later`), now.local],
+        ['absent', 'absent', 'absent', WRITTEN_SHOWN, WRITTEN_SHOWN],
+    );
 }
 
 async function afterReload(t, action) {
@@ -306,11 +391,7 @@ async function afterReload(t, action) {
             ? 'the probe is still alive - the add-on was never reloaded'
             : `add-on loads while the test was suspended: ${t.rebirths} (need exactly 1); re-run the round`,
     );
-    t.require(
-        'the start was a reload of the add-on: runtime.onInstalled with reason update (BEHAVIOR-LIFECYCLE.md §1)',
-        Boolean(fresh?.events.some(entry => entry.event === 'runtime.onInstalled' && entry.detail.includes('"reason":"update"'))),
-        'no such event at the start - a browser restart is not a reload; re-run the round',
-    );
+    requireReloadStart(t, fresh);
 }
 
 export const tests = [
@@ -361,6 +442,31 @@ export const tests = [
         await suspend(t, 'press Reload next to the harness in about:debugging, Inspect it again, then run:  T.continue()');
     },
     afterRestart: t => afterReload(t, 'Reload in about:debugging  // by hand; the zero is the first record after the test was suspended'),
+},
+
+{
+    id: 'R41.04',
+    title: 'storage.session across browser.runtime.reload(): a key written into storage.session and into storage.local right before the reload, as the new background reads both at its first line and later - storage.local is the control; the add-on reloads itself, the run continues with T.continue()',
+    async run(t) {
+        Reload.take();
+        await removeStoredKey(); // what a run that was dropped left behind
+
+        await t.scene(['x']);
+        await t.snap('before');
+
+        await t.step(`storage.session.set and storage.local.set of {${Reload.STORAGE_KEY}: ${JSON.stringify(WRITTEN)}}`, async () => {
+            for (const area of Reload.STORAGE_AREAS) {
+                await browser.storage[area].set({[Reload.STORAGE_KEY]: WRITTEN});
+            }
+        });
+
+        const stored = await storedKey();
+
+        t.require('every area reads the key back before the reload', stored.every(([, value]) => value === WRITTEN_SHOWN), `got ${JSON.stringify(stored)}`);
+
+        await suspend(t, 'the harness reloads the add-on itself now: wait for "STG behavior test harness ready" in its console (Inspect it again in about:debugging), then run:  T.continue()', {reload: true, storage: true});
+    },
+    afterRestart: t => afterStorageReload(t, 'browser.runtime.reload()  // by the harness, right after the checkpoint'),
 },
 
 ];

@@ -1,0 +1,11 @@
+{
+    "extensionDescription": {
+        "message": "Das Add-on, mit dem der Browser-Stub getestet wird"
+    },
+    "openSettings": {
+        "message": "Einstellungen"
+    },
+    "manageTitle": {
+        "message": "Notizen verwalten"
+    }
+}

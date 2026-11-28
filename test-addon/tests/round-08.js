@@ -1,17 +1,21 @@
-import {ACTION_WAIT, NOISY_UPDATE_KEYS, TAB_GROUP_ID_NONE} from '../constants.js';
+import {ACTION_WAIT, CLOSE_ANIMATION_AT_LEAST, NOISY_UPDATE_KEYS, TAB_GROUP_ID_NONE} from '../constants.js';
 import {wait} from '../test.js';
-import {TabsTest, sceneUrl, nameFromUrl, openedWindows} from '../tabs.js';
+import {TabsTest, sceneUrl, nameFromUrl, openedWindows, isFocusChange} from '../tabs.js';
 
 export const note = `Round 08 — MANUAL MOUSE GESTURES. Every test stops with instructions:
 do the gesture with the mouse in the scene window, wait for the tab bar to settle,
 then answer T.visualAnswer('done') — or describe what you saw if anything looked odd.
 Events from ALL windows are recorded here (a gesture may span windows), tagged [other window].
 The point of the round: which events the browser emits for USER gestures — every event fact
-in BEHAVIOR-TABGROUPS.md so far comes from API calls only.`;
+in BEHAVIOR-TABGROUPS.md so far comes from API calls only.
+R8.01–R8.06 and R8.09 assert the order of their events, BEHAVIOR-TABGROUPS.md §13, §14 and §16. The
+user goes from the console to the window of the gesture and back, and every such trip is a
+windows.onFocusChanged line: the expectations leave those lines out.`;
 
 const WATCH_ALL = [
+    'windows.onFocusChanged',
     'tabs.onCreated', 'tabs.onMoved', 'tabs.onUpdated', 'tabs.onRemoved',
-    'tabs.onDetached', 'tabs.onAttached',
+    'tabs.onActivated', 'tabs.onDetached', 'tabs.onAttached',
     'tabGroups.onCreated', 'tabGroups.onUpdated', 'tabGroups.onMoved', 'tabGroups.onRemoved',
 ];
 
@@ -19,6 +23,16 @@ class GestureTest extends TabsTest {
     eventFormatters() {
         return {
             ...super.eventFormatters(),
+            'windows.onFocusChanged': ([windowId]) => {
+                if (windowId === browser.windows.WINDOW_ID_NONE) {
+                    return 'none';
+                }
+
+                return windowId === this.win ? 'scene' : 'another window';
+            },
+            'tabs.onActivated': ([info]) => {
+                return `${this.known(info.tabId)}  previous:${info.previousTabId ? this.known(info.previousTabId) : '-'}${this.winTag(info.windowId)}`;
+            },
             'tabs.onMoved': ([tabId, info]) => {
                 return `${this.known(tabId)}  ${info.fromIndex} → ${info.toIndex}${this.winTag(info.windowId)}`;
             },
@@ -63,6 +77,25 @@ class GestureTest extends TabsTest {
 
 export const testClass = GestureTest;
 
+// the lines a drag of a tab inside its strip leaves, the press first (BEHAVIOR-TABGROUPS.md §13): previous - the tab
+// that was active, groupId - what the tab tells of its group after the drop
+const dragLines = (name, {previous, from, to, groupId}) => [
+    `tabs.onActivated  ${name}  previous:${previous}`,
+    `tabs.onMoved  ${name}  ${from} → ${to}`,
+    `tabs.onUpdated  ${name}  {groupId: ${groupId}}`,
+];
+
+// the lines of the log since the gesture, the windows.onFocusChanged ones aside
+const gestureLines = t => t.sequence().filter(line => !isFocusChange(line));
+
+// the group "G" of a test, as an event tells it
+const groupLine = (event, isCollapsed = false) => `tabGroups.${event}  🟥  title:"G" color:blue collapsed:${isCollapsed}`;
+const GROUP_GONE = groupLine('onRemoved');
+
+// the lines of the tabs alone, for a drag whose own log is not recorded: the doc names its events of the tabs and their
+// order, not what the group tells among them
+const tabLines = t => t.sequence().filter(line => line.startsWith('tabs.'));
+
 export const tests = [
 
 {
@@ -76,7 +109,7 @@ export const tests = [
         await t.snap('before');
 
         t.act('USER: drag gr2 out of the group, drop it at the very end (after keep2)');
-        await t.ask('Drag tab gr2 OUT of the group with the mouse and drop it at the very end of the strip, after keep2. Then T.visualAnswer("done")');
+        await t.ask('Drag tab gr2 OUT of the group with the mouse and drop it at the very end of the strip, after keep2. Touch nothing else on the way. Then T.visualAnswer("done")');
         await t.settled();
         await t.snap('after');
 
@@ -85,6 +118,7 @@ export const tests = [
 
         t.expectRow('after', ['keep1', '🟥 gr1', '🟥 gr3', 'keep2', 'gr2*']);
         t.expect('the dragged member left the group', fresh.groupId, TAB_GROUP_ID_NONE);
+        t.expect('the press activates the tab, then the drag moves it and takes it out of the group (§13)', gestureLines(t), dragLines('gr2', {previous: 'keep1', from: 2, to: 4, groupId: TAB_GROUP_ID_NONE}));
     },
 },
 
@@ -99,7 +133,7 @@ export const tests = [
         await t.snap('before');
 
         t.act('USER: drag gr1 (the only member) out of the group, drop it after keep2');
-        await t.ask('Drag gr1 — the only member — OUT of the group, drop it after keep2. Then T.visualAnswer("done")');
+        await t.ask('Drag gr1 — the only member — OUT of the group, drop it after keep2. Touch nothing else on the way. Then T.visualAnswer("done")');
         await t.settled();
         await t.snap('after');
 
@@ -109,6 +143,7 @@ export const tests = [
 
         t.expectRow('after', ['keep1', 'keep2', 'gr1*']);
         t.expect('the group died with its last member', [fresh.groupId, (await t.groupsInfo()).length], [TAB_GROUP_ID_NONE, 0]);
+        t.expect('the press activates the tab, the drag moves it, the group tells that it is gone, then the tab that it has no group (§13)', gestureLines(t), dragLines('gr1', {previous: 'keep1', from: 1, to: 2, groupId: TAB_GROUP_ID_NONE}).toSpliced(2, 0, GROUP_GONE));
     },
 },
 
@@ -123,7 +158,7 @@ export const tests = [
         await t.snap('before');
 
         t.act('USER: drag mover INTO the group, drop it between gr1 and gr2');
-        await t.ask('Drag tab mover INTO the group, drop it between gr1 and gr2. Then T.visualAnswer("done")');
+        await t.ask('Drag tab mover INTO the group, drop it between gr1 and gr2. Touch nothing else on the way. Then T.visualAnswer("done")');
         await t.settled();
         await t.snap('after');
 
@@ -132,6 +167,7 @@ export const tests = [
 
         t.expectRow('after', ['keep1', '🟥 gr1', '🟥 mover*', '🟥 gr2']);
         t.expect('the dragged outsider joined', fresh.groupId !== TAB_GROUP_ID_NONE, true);
+        t.expect('the press activates the tab, then the drag moves it and puts it into the group: the events of the tabs (§13)', tabLines(t), dragLines('mover', {previous: 'keep1', from: 3, to: 2, groupId: '🟥'}));
     },
 },
 
@@ -160,6 +196,13 @@ export const tests = [
 
         t.expectRow('after', ['keep1*', 'keep2', 'keep3', '🟥 gr1', '🟥 gr2']);
         t.expect('membership never flapped', stillGrouped, [true, true]);
+        t.expect('the group is collapsed for the drag, its tabs move, the last one first, then the group tells its move and expands (§14)', gestureLines(t), [
+            groupLine('onUpdated', true),
+            'tabs.onMoved  gr2  2 → 4',
+            'tabs.onMoved  gr1  1 → 3',
+            groupLine('onMoved', true),
+            groupLine('onUpdated'),
+        ]);
     },
 },
 
@@ -182,6 +225,10 @@ export const tests = [
 
         t.expectRow('after', ['keep1*', 'gr1', 'gr2', 'gr3']);
         t.expect('every member ungrouped in place, the group is gone', (await t.groupsInfo()).length, 0);
+        t.expect('the group tells that it is gone, then its tabs that they have no group, the last one first (§13)', gestureLines(t), [
+            GROUP_GONE,
+            ...['gr3', 'gr2', 'gr1'].map(name => `tabs.onUpdated  ${name}  {groupId: ${TAB_GROUP_ID_NONE}}`),
+        ]);
     },
 },
 
@@ -204,6 +251,14 @@ export const tests = [
 
         t.expectRow('after', ['keep1*']);
         t.expect('the members were CLOSED, not ungrouped', (await t.query()).length, 1);
+        t.expect('the tabs close in their order, then the group tells that it is gone (§13)', gestureLines(t), [
+            ...['gr1', 'gr2', 'gr3'].map(name => `tabs.onRemoved  ${name}  isWindowClosing:false`),
+            GROUP_GONE,
+        ]);
+
+        const at = spec => t.lines.findLast(line => line.spec === spec)?.at;
+
+        t.expect(`the group is gone when the closed tabs have left the strip, ${CLOSE_ANIMATION_AT_LEAST} ms or more after the last tabs.onRemoved (§13, §33)`, at('tabGroups.onRemoved') - at('tabs.onRemoved') >= CLOSE_ANIMATION_AT_LEAST, true);
     },
 },
 
@@ -303,7 +358,7 @@ export const tests = [
         await t.snap('before');
 
         t.act('USER: drag gr2 from the scene window into the second window');
-        await t.ask('A second window is open (tab "target"). Drag tab gr2 from the FIRST window into the SECOND window\'s tab strip with the mouse. Then T.visualAnswer("done")');
+        await t.ask('A second window is open (tab "target"). Drag tab gr2 from the FIRST window into the SECOND window\'s tab strip with the mouse and drop it AFTER the tab target. Touch nothing else on the way. Then T.visualAnswer("done")');
         await t.settled();
         await wait(ACTION_WAIT);
         await t.snap('after (scene window)');
@@ -316,7 +371,16 @@ export const tests = [
 
         t.expectRow('after (scene window)', ['keep1', '🟥 gr1', 'keep2*']);
         t.expect('arrived UNGROUPED in the other window', [fresh.groupId, fresh.windowId === win2.id], [TAB_GROUP_ID_NONE, true]);
+        t.expect('arrived ACTIVE in the other window (§16)', fresh.active, true);
         t.expect('the source group survived', (await t.groupsInfo()).length, 1);
+        t.note('unknown1 in the log is the tab "target" of the second window: the test gave it no name');
+        t.expect('the press activates the tab in its window; after the attach the scene window activates another tab and the dragged one becomes the active tab of the other window; no event of its group (§13, §16)', gestureLines(t), [
+            'tabs.onActivated  gr2  previous:keep1',
+            'tabs.onDetached  gr2  from index:2',
+            'tabs.onAttached  gr2  to index:1  [other window]',
+            'tabs.onActivated  keep2  previous:-',
+            'tabs.onActivated  gr2  previous:unknown1  [other window]',
+        ]);
     },
 },
 

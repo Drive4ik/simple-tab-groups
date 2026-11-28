@@ -59,8 +59,10 @@ fact.
 /
 ├── addon/                  # The extension; the build and the commands — README.md in the root and addon/README.md
 │   ├── src/                # Sources: manifest.json, background.js (the background script), popup/ (the popup and the sidebar), options/, web/ (the content script), js/ (the modules), _locales/, icons/
+│   ├── test/               # The tests of the modules of STG in Node (`npm run test`) — README.md there
 │   ├── dist/               # The build output (not in git)
 │   └── dist-zip/           # The zip archives for publishing (not in git)
+├── browser-stub/           # A browser for the tests of any add-on in Node: `browser-stub.js`, its own tests with their add-ons, the schemas of Firefox — README.md there
 ├── docs/                   # DESIGN-*.md — how the add-on is built; BEHAVIOR-*.md — measured facts of the browser; BEHAVIOR-NOTATION.md — how a fact and a test are written
 ├── host/                   # The native messaging host: backups into any folder (Pascal, Windows only)
 ├── openspec/               # OpenSpec: config.yaml — how the artifacts of a change are written; specs/ — what the add-on promises, as built (English); changes/archive/ — the finished changes (English); an active change in changes/ is local (not in git)
@@ -248,8 +250,9 @@ minimum Firefox is 128: no `using` in these modules.
 
 ### A universal module keeps its promise for any add-on
 
-`listeners.js`, `lang.js` and the other modules shared with the plugins (above) promise their
-behavior to any add-on that imports them, not to STG alone. A promise the module breaks under some permitted use is a bug of the module, even when
+`listeners.js`, `lang.js`, the other modules shared with the plugins (above) and the browser stub
+`browser-stub/browser-stub.js` promise their behavior to any add-on that imports them, not to STG
+alone. A promise the module breaks under some permitted use is a bug of the module, even when
 STG and its plugins never use it that way: another add-on may, and will do exactly what counts as
 unreachable in STG. A change of such a module is weighed against every permitted use, not
 against the calls STG makes today.

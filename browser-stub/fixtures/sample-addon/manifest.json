@@ -1,0 +1,91 @@
+{
+    "manifest_version": 2,
+    "name": "__MSG_extensionName__",
+    "short_name": "Sample",
+    "description": "__MSG_extensionDescription__",
+    "version": "6.0",
+    "author": "browser-stub",
+    "default_locale": "en",
+    "incognito": "not_allowed",
+    "browser_specific_settings": {
+        "gecko": {
+            "id": "sample-addon@browser-stub",
+            "strict_min_version": "153.0"
+        }
+    },
+    "icons": {
+        "128": "icons/icon.svg"
+    },
+    "permissions": [
+        "tabs",
+        "tabGroups",
+        "tabHide",
+        "notifications",
+        "menus",
+        "contextualIdentities",
+        "cookies",
+        "sessions",
+        "alarms",
+        "downloads",
+        "management",
+        "webRequest",
+        "webRequestBlocking",
+        "<all_urls>",
+        "storage",
+        "unlimitedStorage"
+    ],
+    "optional_permissions": [
+        "bookmarks",
+        "nativeMessaging",
+        "browserSettings"
+    ],
+    "browser_action": {
+        "default_icon": "icons/icon.svg?nocache",
+        "default_title": "__MSG_extensionName__",
+        "default_popup": "popup/popup.html",
+        "default_area": "navbar",
+        "browser_style": false
+    },
+    "sidebar_action": {
+        "default_icon": "icons/icon.svg?nocache",
+        "default_title": "__MSG_extensionName__",
+        "default_panel": "popup/popup.html#sidebar",
+        "browser_style": false,
+        "open_at_install": false
+    },
+    "content_scripts": [
+        {
+            "matches": ["<all_urls>"],
+            "js": ["web/content-script.js"],
+            "match_about_blank": true,
+            "all_frames": true,
+            "run_at": "document_end"
+        }
+    ],
+    "options_ui": {
+        "page": "options/options.html",
+        "open_in_tab": true,
+        "browser_style": false
+    },
+    "background": {
+        "type": "module",
+        "scripts": ["background.js"]
+    },
+    "commands": {
+        "_execute_browser_action": {
+            "suggested_key": {
+                "default": "F8"
+            },
+            "description": "__MSG_openPopupTitle__"
+        },
+        "_execute_sidebar_action": {
+            "description": "__MSG_openSidebarTitle__"
+        },
+        "open-manage": {
+            "description": "__MSG_manageTitle__"
+        },
+        "add-note": {
+            "description": "__MSG_addNoteTitle__"
+        }
+    }
+}

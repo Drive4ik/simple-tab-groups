@@ -1,6 +1,7 @@
 # Reference: Firefox behavior of plain `tabs.move` (no native groups)
 
-Verified live on Firefox 154–155 (August 2026), §7 on Firefox 158 (October 2026), §8 in October 2026, with a throwaway
+Verified live on Firefox 154–155 (August 2026), §7 on Firefox 158 (October 2026), §8 in October 2026, §9 and §10 on
+Firefox 161 (November 2026), with a throwaway
 test add-on, in a clean profile with no other add-ons. All tests — without pinned tabs. Every fact here is one browser build on one machine;
 a claim is as strong as the runs cited next to it, and no stronger.
 
@@ -399,6 +400,223 @@ discard, show, a restart — BEHAVIOR-CREATE-TABS.md §58.
   - c after the move: window B, index 3, active false, discarded true, hidden true, status complete
   - d after the move: window B, index 4, active false, discarded true, hidden true, status complete
 
+## 9. A cross-window move of the ACTIVE tab: the tab that takes the focus is told after the attaches and before the resolve, with a `windows.onFocusChanged` next to it; a window left without a visible tab closes after the resolve
+
+§9 and §10 come from `round-45`, run in November 2026 on Firefox 161. In every test of §9 the window
+the tab leaves is the window in focus, and the moved tab arrives inactive.
+
+- **`tabs.onActivated` of the tab that takes the focus comes after `tabs.onDetached` and
+  `tabs.onAttached` and before the resolve**, with no `previousTabId` (R45.01). The tab is the one a
+  close would pick: the next visible tab to the right (R45.01, R45.03), or the opener `tabs.create`
+  linked the moved tab to (R45.02, BEHAVIOR-OPENER.md §21).
+- **A `windows.onFocusChanged` with the id of the window the tab left comes next to it** — though
+  that window was in focus and stays in focus. It stands after `tabs.onActivated` in two runs (R45.01,
+  R45.03) and before it in one (R45.02). A move of a tab that is not the active one tells neither
+  of the two (R45.10, its table and log: BEHAVIOR-OPENER.md §20). **The line is not an event of the
+  move**: a listener of `windows.onFocusChanged` that was just added is told the window in focus
+  once, at the first change of the active tab of that window, and every test here added its
+  listeners right before its call (BEHAVIOR-CREATE-TABS.md §70, R47.01).
+- **In a list the focus is told once every tab has moved** (R45.03): the detach and attach of both
+  movers first, then one `tabs.onActivated`.
+- **The only tab of a window, moved out, closes the window — after the resolve** (R45.04):
+  `tabs.onDetached`, `tabs.onAttached`, a `windows.onFocusChanged` of the window that takes the
+  focus, the resolve, then `windows.onRemoved`. There is no `tabs.onRemoved` for the moved tab and no
+  `tabs.onActivated`, and the focus is not told by way of "no window", as it is when a window is
+  removed (BEHAVIOR-REMOVE-TABS.md §6).
+- **The last VISIBLE tab, moved out, closes the window with its hidden tabs** (R45.05): the same
+  events, and after the resolve `tabs.onRemoved` with `isWindowClosing: true` of the hidden tab,
+  then `windows.onRemoved` — the outcome of removing the last visible tab (BEHAVIOR-REMOVE-TABS.md
+  §1).
+
+R45.01, a plain active tab:
+
+| tab index | 0 | 1 | 2 |
+| - | - | - | - |
+| before (scene) | a | m* | b |
+| before (second) | s1* | | |
+| `tabs.move(m, {windowId: second, index: -1})  // m is the active tab of the scene window, the window in focus` — settled 264 ms | | | |
+| after (scene) | a | b* | |
+| after (second) | s1* | m | |
+
+```text
+   24ms  tabs.onDetached         m  from index:1
+   24ms  tabs.onAttached         m  to index:1  [second]
+   25ms  tabs.onActivated        b  previous:-
+   25ms  windows.onFocusChanged  scene
+   25ms  tabs.move resolved      m index:1 active:false hidden:false discarded:false  [second]
+(2 tabs.onUpdated dropped, only these keys were kept: hidden/discarded/pinned/mutedInfo/openerTabId)
+```
+
+R45.02, the active tab `tabs.create` linked to `p` while `x` was the active tab:
+
+| tab index | 0 | 1 | 2 | 3 |
+| - | - | - | - | - |
+| before (scene) | p | x | c→p* | y |
+| before (second) | s1* | | | |
+| `tabs.move(c, {windowId: second, index: -1})  // c was created active with openerTabId: p while x was active` — settled 263 ms | | | | |
+| after (scene) | p* | x | y | |
+| after (second) | s1* | c | | |
+
+```text
+    9ms  tabs.onDetached         c  from index:2
+   10ms  tabs.onAttached         c  to index:1  [second]
+   10ms  windows.onFocusChanged  scene
+   10ms  tabs.onActivated        p  previous:-
+   10ms  tabs.move resolved      c index:1 active:false hidden:false discarded:false  [second]
+(2 tabs.onUpdated dropped, only these keys were kept: hidden/discarded/pinned/mutedInfo/openerTabId)
+```
+
+R45.03, a list with the active tab in it:
+
+| tab index | 0 | 1 | 2 | 3 |
+| - | - | - | - | - |
+| before (scene) | m2 | x | m1* | y |
+| before (second) | s1* | | | |
+| `tabs.move([m1, m2], {windowId: second, index: -1})  // m1 is the active tab, m2 stands before it` — settled 262 ms | | | | |
+| after (scene) | x | y* | | |
+| after (second) | s1* | m1 | m2 | |
+
+```text
+   15ms  tabs.onDetached         m1  from index:2
+   15ms  tabs.onAttached         m1  to index:1  [second]
+   15ms  tabs.onDetached         m2  from index:0
+   15ms  tabs.onAttached         m2  to index:2  [second]
+   15ms  tabs.onActivated        y  previous:-
+   16ms  windows.onFocusChanged  scene
+   17ms  tabs.move resolved      m1 index:1 active:false hidden:false discarded:false  [second] | m2 index:2 active:false hidden:false discarded:false  [second]
+(4 tabs.onUpdated dropped, only these keys were kept: hidden/discarded/pinned/mutedInfo/openerTabId)
+```
+
+R45.04, the only tab of `third`, the window in focus; `scene` was in focus before it:
+
+| tab index | 0 | 1 |
+| - | - | - |
+| before (scene) | x* | |
+| before (second) | s1* | |
+| before (third) | t1* | |
+| `tabs.move(t1, {windowId: scene, index: -1})  // t1 is the only tab of third, the window in focus` — settled 270 ms | | |
+| after (scene) | x* | t1 |
+| after (second) | s1* | |
+| after (third) | closed | |
+
+```text
+   15ms  tabs.onDetached         t1  from index:0  [third]
+   15ms  tabs.onAttached         t1  to index:1
+   15ms  windows.onFocusChanged  scene
+   15ms  tabs.move resolved      t1 index:1 active:false hidden:false discarded:false
+   18ms  windows.onRemoved       third
+(2 tabs.onUpdated dropped, only these keys were kept: hidden/discarded/pinned/mutedInfo/openerTabId)
+```
+
+R45.05, the last visible tab of `third`, a hidden tab stays behind:
+
+| tab index | 0 | 1 |
+| - | - | - |
+| before (scene) | x* | |
+| before (second) | s1* | |
+| before (third) | v* | h(h) |
+| `tabs.move(v, {windowId: scene, index: -1})  // v is the last visible tab of third, the window in focus; h is hidden there` — settled 274 ms | | |
+| after (scene) | x* | v |
+| after (second) | s1* | |
+| after (third) | closed | |
+
+```text
+   19ms  tabs.onDetached         v  from index:0  [third]
+   19ms  tabs.onAttached         v  to index:1
+   19ms  windows.onFocusChanged  scene
+   19ms  tabs.move resolved      v index:1 active:false hidden:false discarded:false
+   23ms  tabs.onRemoved          h  isWindowClosing:true  [third]
+   23ms  windows.onRemoved       third
+(2 tabs.onUpdated dropped, only these keys were kept: hidden/discarded/pinned/mutedInfo/openerTabId)
+```
+
+Not measured: the active tab of a window that is not in focus; the window that takes the focus when
+it is not the window the tab went to (in R45.04 and R45.05 the tab went to the window that was in
+focus before); a tab that takes the focus and leaves in the same call.
+
+## 10. A tab the USER drags: the press activates it; inside its strip it tells `tabs.onMoved` alone; dropped on empty space it leaves like a tab given to `windows.create({tabId})`
+
+Every test is a gesture made by hand. The lines of `windows.onFocusChanged` the user caused on the
+way from the console to the scene window and back are left out of the logs below.
+
+- **The press on a tab that is not the active one activates it at once**: `tabs.onActivated` with
+  the tab that was active as the previous one comes before any event of the drag (R45.12, R45.13).
+  There is no drag of an inactive tab: by the time it moves it is the active one.
+- **Inside its strip the dragged tab tells `tabs.onMoved` and nothing else** (R45.13, R45.14) — the
+  event a `tabs.move` tells (§5).
+- **Dropped on empty space, the tab becomes a window of its own with the events of
+  `windows.create({tabId})` for the active tab** (R45.11, R45.12; BEHAVIOR-CREATE-TABS.md §69):
+  `tabs.onDetached`, `tabs.onAttached` at index 0, `windows.onCreated` with `focused: false`,
+  `windows.onFocusChanged` to no window and then to the new one, `tabs.onActivated` of the tab that
+  takes the focus in the window it left, and `tabs.onActivated` of the dragged tab in its new window,
+  with itself as the previous one.
+
+R45.11, the active tab dropped on empty space:
+
+| tab index | 0 | 1 | 2 |
+| - | - | - | - |
+| before (scene) | a | m* | b |
+| before (born) | not created yet | | |
+| `USER: Drag tab m (the active one) with the mouse OUT of the scene window and drop it on empty desktop space, so the browser makes a new window of it` | | | |
+| after (scene) | a | b* | |
+| after (born) | m* | | |
+
+```text
+24294ms  tabs.onDetached         m  from index:1
+24294ms  tabs.onAttached         m  to index:0  [born]
+24294ms  windows.onCreated       born  type:normal focused:false
+24303ms  windows.onFocusChanged  none
+24307ms  windows.onFocusChanged  born
+24351ms  tabs.onActivated        b  previous:-
+24351ms  tabs.onActivated        m  previous:m  [born]
+```
+
+R45.12, a tab that was not the active one, pressed and dragged out:
+
+| tab index | 0 | 1 | 2 |
+| - | - | - | - |
+| before (scene) | a* | m | b |
+| before (born) | not created yet | | |
+| `USER: Press tab m (NOT the active one) with the mouse and drag it OUT of the scene window without letting the button go, drop it on empty desktop space, so the browser makes a new window of it` | | | |
+| after (scene) | a | b* | |
+| after (born) | m* | | |
+
+```text
+45594ms  tabs.onActivated        m  previous:a
+48222ms  tabs.onDetached         m  from index:1
+48222ms  tabs.onAttached         m  to index:0  [born]
+48223ms  windows.onCreated       born  type:normal focused:false
+48233ms  windows.onFocusChanged  none
+48238ms  windows.onFocusChanged  born
+48278ms  tabs.onActivated        b  previous:-
+48278ms  tabs.onActivated        m  previous:m  [born]
+```
+
+R45.13, a tab that was not the active one, dragged between `a` and `b`:
+
+| tab index | 0 | 1 | 2 | 3 |
+| - | - | - | - | - |
+| before (scene) | a* | b | c | d |
+| `USER: Press tab d (NOT the active one) with the mouse and drag it to the left without letting the button go, drop it between a and b` | | | | |
+| after (scene) | a | d* | b | c |
+
+```text
+40412ms  tabs.onActivated        d  previous:a
+41920ms  tabs.onMoved            d  3 → 1
+```
+
+R45.14, the active tab dragged between `c` and `d`:
+
+| tab index | 0 | 1 | 2 | 3 |
+| - | - | - | - | - |
+| before (scene) | a* | b | c | d |
+| `USER: Drag tab a (the active one) with the mouse to the right and drop it between c and d` | | | | |
+| after (scene) | b | c | a* | d |
+
+```text
+21586ms  tabs.onMoved            a  0 → 2
+```
+
 ## Implications for STG code
 
 1. **A cross-window `tabs.move` reveals hidden tabs** (§1) — never assume a tab is still hidden
@@ -433,3 +651,7 @@ discard, show, a restart — BEHAVIOR-CREATE-TABS.md §58.
    window count as touched since (DESIGN-CLOUD-UPLOAD.md §1 "Keep local tabs since"); an unloaded
    group — hidden and discarded tabs — keeps its stamps, and so does a same-window sort
    (`Tabs.ensureSorted`). What the stamp is otherwise — BEHAVIOR-CREATE-TABS.md §58.
+8. **A cross-window move that takes the last visible tab of a window closes that window with its
+   hidden tabs** (§9) — the tabs of the unloaded groups of the window. The close comes after the
+   resolve of `tabs.move`, so the call itself tells nothing of it. The rule of `tabs.remove`
+   (BEHAVIOR-REMOVE-TABS.md §1) holds for a move as well: a visible tab has to stay behind.

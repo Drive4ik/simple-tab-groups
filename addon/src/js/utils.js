@@ -210,11 +210,11 @@ export function formatUrl(url, data = {}) {
             if ([null, '', undefined].includes(data[keyClear])) {
                 return '';
             } else {
-                return '/' + window.encodeURIComponent(data[keyClear]);
+                return '/' + encodeURIComponent(data[keyClear]);
             }
         }
 
-        return window.encodeURIComponent(data[key]);
+        return encodeURIComponent(data[key]);
     });
 }
 

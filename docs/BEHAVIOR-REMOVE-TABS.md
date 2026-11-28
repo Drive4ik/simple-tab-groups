@@ -6,7 +6,8 @@ Every fact here is one browser build on one machine; a claim is as strong as the
 to it, and no stronger.
 
 Only facts confirmed by an actual test run belong here — never assumptions about how the browser
-"probably" works. This file holds `tabs.remove` behavior; moving tabs — BEHAVIOR-MOVE-TABS.md,
+"probably" works. This file holds `tabs.remove` behavior and the closing of a window, by
+`tabs.remove` and by `windows.remove`; moving tabs — BEHAVIOR-MOVE-TABS.md,
 creation and `index` — BEHAVIOR-CREATE-TABS.md, native groups — BEHAVIOR-TABGROUPS.md.
 
 State tables, markers, confirmation rules and how the tests are written — BEHAVIOR-NOTATION.md.
@@ -149,6 +150,92 @@ them by number (`docs/BEHAVIOR-REMOVE-TABS.md §1`).
 
   (R23.07)
 
+## 5. When the active tab closes, the opener `tabs.create` linked it to takes the focus instead of the right neighbour
+
+§5 and §6 come from `round-44`, run in November 2026 on Firefox 161.
+
+- **The rule of §3 — the next visible tab to the right — holds for a tab without such a link.**
+  A tab that `tabs.create({openerTabId})` linked to an opener hands the focus to that opener when
+  it closes, by `tabs.remove` (R44.07–R44.09) and by the user's Ctrl+W (R44.21) alike, wherever
+  the opener stands. The rule of §3 is back once the tab was switched away from (R44.10), when the
+  link was set by `tabs.update` (R44.11, R44.22), when the opener is hidden (R44.12) and when the
+  opener closes in the same call (R44.13). The whole matrix and its tables: BEHAVIOR-OPENER.md §18.
+
+  | tab index | 0 | 1 | 2 | 3 |
+  | - | - | - | - | - |
+  | before | p | x | c→p* | y |
+  | `tabs.remove(c)` — created active with openerTabId: p while x was active, closed right away | | | | |
+  | after | p* | x | y | |
+
+  ```text
+     10ms  tabs.onRemoved        c  isWindowClosing:false
+     10ms  tabs.onActivated      p  previous:-
+     12ms  tabs.remove resolved
+  ```
+
+## 6. A window that closes: `tabs.remove` resolves BEFORE its events, `windows.remove` after `windows.onRemoved`; the focus is told last — no window, then the window that was in focus before
+
+Three windows that were in focus in another order than they were opened in: `third` in focus,
+`scene` before it, `second` before that. "The window that was in focus before" names `scene`,
+"the newest window left" names `second`.
+
+- **`tabs.remove` of the last visible tab of a window resolves first**, and only then come the
+  events of §1: `tabs.onRemoved {isWindowClosing: true}` of the removed tab and of every hidden
+  one, `windows.onRemoved`. (R44.15)
+- **`windows.remove` resolves after `tabs.onRemoved` and `windows.onRemoved`** of its window, in
+  the same millisecond. (R44.16, R44.17)
+- **The focus comes after everything else, the resolve included**: `windows.onFocusChanged` with
+  `WINDOW_ID_NONE` right away, and about 10 ms later with the id of the window that takes the
+  focus. That window is the one that was in focus before the closed one — `scene`, not the newest
+  window left. (R44.15, R44.16)
+- **A window that is not in focus closes without a word of the focus**: no
+  `windows.onFocusChanged` at all, the window in focus stays. (R44.17)
+
+  R44.15:
+
+  | tab index | 0 | 1 |
+  | - | - | - |
+  | before (scene) | x* | |
+  | before (second) | s1* | |
+  | before (third) | v* | h(h) |
+  | `tabs.remove(v)` — the last visible tab of third, the window in focus | | |
+  | after (scene) | x* | |
+  | after (second) | s1* | |
+  | after (third) | closed | |
+
+  ```text
+      3ms  tabs.remove resolved
+     11ms  tabs.onRemoved          v  isWindowClosing:true  [third]
+     12ms  tabs.onRemoved          h  isWindowClosing:true  [third]
+     12ms  windows.onRemoved       third
+     12ms  windows.onFocusChanged  none
+     23ms  windows.onFocusChanged  scene
+  ```
+
+  R44.16, `windows.remove(third)`, the window in focus:
+
+  ```text
+     12ms  tabs.onRemoved           t1  isWindowClosing:true  [third]
+     12ms  windows.onRemoved        third
+     12ms  windows.remove resolved
+     13ms  windows.onFocusChanged   none
+     23ms  windows.onFocusChanged   scene
+  ```
+
+  R44.17, `windows.remove(second)`, `third` in focus:
+
+  ```text
+      9ms  tabs.onRemoved           s1  isWindowClosing:true  [second]
+      9ms  windows.onRemoved        second
+      9ms  windows.remove resolved
+  ```
+
+  Not measured: where the resolve of a `tabs.remove` of several tabs stands against the
+  `tabs.onRemoved` of the tabs that leave before the window starts to close (the `v2` of §1); a
+  `tabs.remove` that closes a window which is not in focus; a window of type `popup`, as the one
+  that closes or as the one that would take the focus — every window of the three tests was a
+  normal one.
+
 ## Implications for STG code
 
 1. **Any addon flow that removes tabs can close a user's window as a side effect** (§1): if the
@@ -170,3 +257,10 @@ them by number (`docs/BEHAVIOR-REMOVE-TABS.md §1`).
    (§3, §4): a tab removed through `tabs.remove` is gone from `tabs.query` before its
    `onRemoved` arrives, a tab closed by the user lingers for ~110 ms and would otherwise show
    up in every read the addon makes in that window.
+5. **The resolve of `tabs.remove` says nothing about the events of a window it closed** (§6): a
+   caller that awaits the call gets control before `tabs.onRemoved {isWindowClosing: true}` and
+   `windows.onRemoved`, while for a tab that leaves an open window `tabs.onRemoved` comes before
+   the resolve (§3). Whatever the handlers of those events do for a closed window has not
+   happened yet at that resolve.
+6. **A closed tab may hand the focus to its opener** (§5): the tab that becomes active after a
+   close is the next visible one to the right only for a tab without a link made at its creation.

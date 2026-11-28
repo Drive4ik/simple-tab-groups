@@ -1,0 +1,39 @@
+{
+    "manifest_version": 2,
+    "name": "__MSG_extensionName__",
+    "version": "1.0",
+    "default_locale": "en",
+    "browser_specific_settings": {
+        "gecko": {
+            "id": "plain-addon@browser-stub"
+        }
+    },
+    "permissions": [
+        "notifications",
+        "alarms",
+        "storage"
+    ],
+    "commands": {
+        "open": {
+            "suggested_key": {
+                "default": "Alt+Shift+O"
+            },
+            "description": "__MSG_openCommand__"
+        },
+        "_execute_browser_action": {
+            "suggested_key": {
+                "default": "F8"
+            }
+        },
+        "_execute_sidebar_action": {
+            "suggested_key": {
+                "default": "F9"
+            }
+        }
+    },
+    "background": {
+        "scripts": [
+            "background.js"
+        ]
+    }
+}

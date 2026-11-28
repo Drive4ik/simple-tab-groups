@@ -1,0 +1,19 @@
+{
+    "ph": {
+        "message": "A $Who$ and $none$",
+        "placeholders": {
+            "WHO": {
+                "content": "cat"
+            }
+        }
+    },
+    "dollars": {
+        "message": "cost $$5 and $$$"
+    },
+    "many": {
+        "message": "$1-$2-$10"
+    },
+    "plain": {
+        "message": "no subs"
+    }
+}

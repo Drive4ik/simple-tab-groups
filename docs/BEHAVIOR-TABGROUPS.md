@@ -1,7 +1,9 @@
 # Reference: Firefox behavior with native tab groups (tabGroups)
 
 Verified live on Firefox 154 (August 2026) with a throwaway test add-on, in a clean profile with no
-other add-ons. All tests — without pinned tabs; the one exception is §19, whose subject is pinning.
+other add-ons; §27–§37 and the runs of R8.02, R8.04–R8.06, R9.02 and R46 quoted in §3, §13, §14 and
+§17 — on Firefox 161 (November 2026). All tests — without pinned tabs; the exceptions are §19, §28,
+§35 and §37, whose subject is pinning.
 Every fact here is one browser build on one machine; a claim is as strong as the runs cited next to
 it, and no stronger.
 
@@ -118,20 +120,61 @@ joined 🟥. The browser looks at the window as it was when `tabs.move` was call
   first tab" is therefore misleading: it forms *around* that tab.
 
   Events: `tabGroups.onCreated` first, then `tabs.onMoved` for each pulled tab, then
-  `tabs.onUpdated {groupId}` for every member including the anchor.
+  `tabs.onUpdated {groupId}` for every member including the anchor — all before the resolve
+  (R46.01, its log: §27).
 
 - `tabs.group` on a **hidden** tab: the group is created and the tab stays hidden (R2.12), and
   **its header appears in the tab bar — expanded, with an empty title, showing no tabs at all**
   (R3.04 + 👁️) → group only visible tabs.
-- `tabs.ungroup([ids])` for **part** of a group: the tabs **are moved** to the position immediately
-  after the group's last remaining member, the array order is preserved. Events: `tabs.onMoved` for
-  each moved tab, then `tabs.onUpdated` with `{groupId: -1}` for each. (R2.11)
+- `tabs.ungroup([ids])` for **part** of a group: the tabs leave **in the order of the strip,
+  whatever the order of the array** (R46.02, R46.03). When the first of them is not the first tab of
+  the group, they **are moved** to the position immediately after the group's last remaining member
+  (R2.11, R46.02). When it IS the first tab of the group, they stay **before** the group: that tab
+  does not move, the others are pulled right after it (R46.02, R46.03). Events: `tabs.onMoved` for
+  each moved tab, then `tabs.onUpdated` with `{groupId: -1}` for each, then the resolve.
 
   | tab index | 0 | 1 | 2 | 3 | 4 | 5 |
   | - | - | - | - | - | - | - |
   | before | x1* | 🟥 gr1 | 🟥 gr2 | 🟥 gr3 | 🟥 gr4 | x2 |
   | `tabs.ungroup([gr2, gr3])` | | | | | | |
   | after | x1* | 🟥 gr1 | 🟥 gr4 | gr2 | gr3 | x2 |
+
+R46.02 — the array names `gr4` before `gr2`, the strip has them the other way; then the first tab of
+the group leaves alone:
+
+| tab index | 0 | 1 | 2 | 3 | 4 | 5 |
+| - | - | - | - | - | - | - |
+| before | x* | 🟥 gr1 | 🟥 gr2 | 🟥 gr3 | 🟥 gr4 | y |
+| `tabs.ungroup([gr4, gr2])  // gr4 stands after gr2 in the strip and before it in the list` — settled 258 ms | | | | | | |
+| after | x* | 🟥 gr1 | 🟥 gr3 | gr2 | gr4 | y |
+| `tabs.ungroup([gr1])  // the first tab of the group that is left` — settled 259 ms | | | | | | |
+| after 2 | x* | gr1 | 🟥 gr3 | gr2 | gr4 | y |
+
+```text
+    4ms  tabs.onMoved           gr2  2 → 4
+    5ms  tabs.onMoved           gr4  3 → 4
+    6ms  tabs.onUpdated         gr2  {groupId: -1}
+    7ms  tabs.onUpdated         gr4  {groupId: -1}
+    7ms  tabs.ungroup resolved
+    3ms  tabs.onUpdated         gr1  {groupId: -1}
+    3ms  tabs.ungroup resolved
+```
+
+R46.03 — the last tab of the group and its first one, the last one first in the array: both end up
+before the group, in the order of the strip.
+
+| tab index | 0 | 1 | 2 | 3 | 4 |
+| - | - | - | - | - | - |
+| before | x* | 🟥 gr1 | 🟥 gr2 | 🟥 gr3 | y |
+| `tabs.ungroup([gr3, gr1])  // the last tab of the group and its first one` — settled 267 ms | | | | | |
+| after | x* | gr1 | gr3 | 🟥 gr2 | y |
+
+```text
+    5ms  tabs.onMoved           gr3  3 → 2
+    6ms  tabs.onUpdated         gr1  {groupId: -1}
+    7ms  tabs.onUpdated         gr3  {groupId: -1}
+    7ms  tabs.ungroup resolved
+```
 
 ## 4. Hidden tabs (tabHide) and groups
 
@@ -330,13 +373,55 @@ joined 🟥. The browser looks at the window as it was when `tabs.move` was call
 Every fact above this section came from API calls; these are the mouse/menu counterparts.
 
 - **Dragging a member out of the span** → `tabs.onMoved`, `tabs.onUpdated {groupId: -1}` (R8.01);
-  dragging the LAST member out additionally fires `tabGroups.onRemoved` (R8.02) — same as §1/R1.06.
+  dragging the LAST member out additionally fires `tabGroups.onRemoved`, between the two (R8.02) —
+  same as §1/R1.06.
 - **Dragging an outsider into the span** → `tabs.onMoved`, `tabs.onUpdated {groupId}` (R8.03).
 - **The ungroup item of the header context menu** → `tabGroups.onRemoved` first, then
-  `tabs.onUpdated {groupId: -1}` per member; the tabs do NOT move (R8.05) — the full-ungroup
-  behavior of §9, not the partial-ungroup relocation of §3.
-- **The delete item of the header context menu closes the tabs**: `tabs.onRemoved` per member,
-  then `tabGroups.onRemoved`. No confirmation prompt. (R8.06)
+  `tabs.onUpdated {groupId: -1}` per member, **the last member first**; the tabs do NOT move
+  (R8.05) — the full-ungroup behavior of §9, not the partial-ungroup relocation of §3.
+- **The delete item of the header context menu closes the tabs**: `tabs.onRemoved` per member, in
+  the order of the strip, then `tabGroups.onRemoved` some 100 ms later — when the closed tabs have
+  left the strip (§33). No confirmation prompt. (R8.06)
+- **The press on a tab that is not the active one activates it before the drag**: in the three
+  drags above `tabs.onActivated` of the dragged tab, with the tab that was active as the previous
+  one, comes first, one to three seconds before `tabs.onMoved` — the time the drag took by hand
+  (R8.01–R8.03, re-run in November 2026 on Firefox 161 with `tabs.onActivated` and
+  `windows.onFocusChanged` watched; the same without a group: BEHAVIOR-MOVE-TABS.md §10).
+
+  ```text
+  35578ms  tabs.onActivated        gr2  previous:keep1
+  38197ms  tabs.onMoved            gr2  2 → 4
+  38198ms  tabs.onUpdated          gr2  {groupId: -1}
+  ```
+
+The logs of R8.02, R8.05 and R8.06, re-run in November 2026 on Firefox 161 (the clock counts from
+the moment the harness asked for the gesture). R8.02, `keep1* | 🟥 gr1 | keep2`, the only member
+dragged after `keep2`:
+
+```text
+20619ms  tabs.onActivated        gr1  previous:keep1
+22144ms  tabs.onMoved            gr1  1 → 2
+22144ms  tabGroups.onRemoved     🟥  title:"G" color:blue collapsed:false
+22145ms  tabs.onUpdated          gr1  {groupId: -1}
+```
+
+R8.05, `keep1* | 🟥 gr1 | 🟥 gr2 | 🟥 gr3`, the ungroup item:
+
+```text
+16626ms  tabGroups.onRemoved     🟥  title:"G" color:blue collapsed:false
+16627ms  tabs.onUpdated          gr3  {groupId: -1}
+16627ms  tabs.onUpdated          gr2  {groupId: -1}
+16627ms  tabs.onUpdated          gr1  {groupId: -1}
+```
+
+R8.06, the same scene, the delete item:
+
+```text
+17506ms  tabs.onRemoved          gr1  isWindowClosing:false
+17506ms  tabs.onRemoved          gr2  isWindowClosing:false
+17507ms  tabs.onRemoved          gr3  isWindowClosing:false
+17607ms  tabGroups.onRemoved     🟥  title:"G" color:blue collapsed:false
+```
 
 ## 14. Dragging a whole group by its header
 
@@ -344,6 +429,18 @@ Every fact above this section came from API calls; these are the mouse/menu coun
   `tabGroups.onUpdated {collapsed: true}`, then `tabs.onMoved` per member and
   `tabGroups.onMoved`, then `tabGroups.onUpdated {collapsed: false}`. **Membership never
   flaps** — no `{groupId}` updates at all. (R8.04)
+- **On the way towards the end the last member tells its move first, and `tabGroups.onMoved`
+  carries the group as collapsed** — the order `tabGroups.move` gives (§28). (R8.04, re-run in
+  November 2026 on Firefox 161; `keep1* | 🟥 gr1 | 🟥 gr2 | keep2 | keep3`, the group dragged to the
+  end of the strip)
+
+  ```text
+  12425ms  tabGroups.onUpdated     🟥  title:"G" color:blue collapsed:true
+  13720ms  tabs.onMoved            gr2  2 → 4
+  13720ms  tabs.onMoved            gr1  1 → 3
+  13721ms  tabGroups.onMoved       🟥  title:"G" color:blue collapsed:true
+  13721ms  tabGroups.onUpdated     🟥  title:"G" color:blue collapsed:false
+  ```
 
 ## 15. UI edits of the group header
 
@@ -361,6 +458,24 @@ Every fact above this section came from API calls; these are the mouse/menu coun
   {groupId: -1}` fires anywhere: only `tabs.onDetached` + `tabs.onAttached`. The source group
   survives with the remaining members. The membership is dropped silently — the only signal is
   the arrived tab's own `groupId`. (R8.09)
+- **A tab the user drags into another window arrives ACTIVE there** — unlike a tab `tabs.move`
+  brings, which arrives inactive (BEHAVIOR-MOVE-TABS.md §9). After the attach come
+  `tabs.onActivated` of the tab that takes the focus in the window it left, with no previous tab,
+  and `tabs.onActivated` of the dragged tab in the target window, with the tab that was active
+  there as the previous one. The press had activated the dragged tab in its own window before
+  that (§13). (R8.09, re-run in November 2026 on Firefox 161; `unknown1` is the tab of the target
+  window, the `windows.onFocusChanged` lines are the user going from one window to the other)
+
+  ```text
+  20567ms  windows.onFocusChanged  scene
+  20575ms  tabs.onActivated        gr2  previous:keep1
+  22614ms  windows.onFocusChanged  none
+  22617ms  windows.onFocusChanged  another window
+  24643ms  tabs.onDetached         gr2  from index:2
+  24643ms  tabs.onAttached         gr2  to index:1  [other window]
+  24644ms  tabs.onActivated        keep2  previous:-
+  24645ms  tabs.onActivated        gr2  previous:unknown1  [other window]
+  ```
 
 ## 17. Windows born from moved tabs
 
@@ -388,6 +503,27 @@ How a window created by moving existing tabs announces itself. Three paths, two 
   21439ms  tabs.onActivated      gr3  previous:-  [winA]
   ```
 
+- **The new window takes the focus between `windows.onCreated` and the first attach**:
+  `windows.onFocusChanged` to no window, then to the new one, some 10 ms after
+  `windows.onCreated` and 60 ms before the attaches. (R9.01, R9.02, re-run in November 2026 on
+  Firefox 161 with `windows.onFocusChanged` watched; `unknown1` is the initial tab of the new
+  window)
+
+  ```text
+  15110ms  windows.onCreated       winA  type:normal
+  15123ms  windows.onFocusChanged  none
+  15126ms  windows.onFocusChanged  winA
+  15183ms  tabs.onDetached         gr1  from index:1
+  15184ms  tabs.onAttached         gr1  to index:0  [winA]
+  15184ms  tabs.onDetached         gr2  from index:1
+  15184ms  tabs.onAttached         gr2  to index:1  [winA]
+  15184ms  tabs.onDetached         gr3  from index:1
+  15184ms  tabs.onAttached         gr3  to index:2  [winA]
+  15184ms  tabGroups.onMoved       🟥  title:"G" color:blue collapsed:false  [winA]
+  15185ms  tabs.onRemoved          unknown1  isWindowClosing:false  [winA]
+  15185ms  tabs.onActivated        gr3  previous:-  [winA]
+  ```
+
 - **A hidden member travels with the group and arrives VISIBLE — silently.** No
   `tabs.onUpdated {hidden}` fires anywhere; the reveal is observable only by re-reading the tab.
   The reveal itself matches a cross-window `tabs.move` (BEHAVIOR-MOVE-TABS.md §1, R7.02); the
@@ -399,6 +535,51 @@ How a window created by moving existing tabs announces itself. Three paths, two 
   | `USER: header context menu → move group to new window` | | | | | |
   | after (scene) | keep1* | keep2 | | | |
   | after (new window) | 🟥 gr1 | 🟥 hid1 | 🟥 gr2* | | |
+
+  The events are those of a group without a hidden tab, in the same order (R9.02, re-run in November
+  2026 on Firefox 161):
+
+  ```text
+  29119ms  windows.onCreated       winA  type:normal
+  29157ms  windows.onFocusChanged  none
+  29173ms  windows.onFocusChanged  winA
+  29265ms  tabs.onDetached         gr1  from index:1
+  29265ms  tabs.onAttached         gr1  to index:0  [winA]
+  29266ms  tabs.onDetached         hid1  from index:1
+  29266ms  tabs.onAttached         hid1  to index:1  [winA]
+  29266ms  tabs.onDetached         gr2  from index:1
+  29266ms  tabs.onAttached         gr2  to index:2  [winA]
+  29266ms  tabGroups.onMoved       🟥  title:"G" color:blue collapsed:false  [winA]
+  29268ms  tabs.onRemoved          unknown1  isWindowClosing:false  [winA]
+  29271ms  tabs.onActivated        gr2  previous:-  [winA]
+  ```
+
+- **A member that was the active tab of its window is the active tab of the new window** — not the
+  last member, as in the logs above, where the active tab stayed behind. After its
+  `tabs.onActivated` the window the group left tells the tab that takes the focus there, the next
+  visible tab to the right, both with no `previousTabId`. (R46.28; `born` is the new window,
+  `unknown1` its initial tab)
+
+  | tab index | 0 | 1 | 2 | 3 |
+  | - | - | - | - | - |
+  | before (scene) | keep1 | 🟥 gr1* | 🟥 gr2 | keep2 |
+  | `USER: header context menu → move group to new window; gr1, a tab of the group, is the active tab` | | | | |
+  | after (scene) | keep1 | keep2* | | |
+  | after (born) | 🟥 gr1* | 🟥 gr2 | | |
+
+  ```text
+  14715ms  windows.onCreated       born  type:normal focused:false
+  14741ms  windows.onFocusChanged  none
+  14755ms  windows.onFocusChanged  born
+  14838ms  tabs.onDetached         gr1  from index:1
+  14838ms  tabs.onAttached         gr1  to index:0  [born]
+  14839ms  tabs.onDetached         gr2  from index:1
+  14840ms  tabs.onAttached         gr2  to index:1  [born]
+  14840ms  tabGroups.onMoved       🟥  title:"G" color:blue collapsed:false  [born]
+  14840ms  tabs.onRemoved          unknown1  isWindowClosing:false  [born]
+  14841ms  tabs.onActivated        gr1  previous:-  [born]
+  14842ms  tabs.onActivated        keep2  previous:-
+  ```
 
 - **A single tab dragged out to empty space (its own new window): the attach is delivered
   FIRST.** `tabs.onDetached` + `tabs.onAttached` arrive before `windows.onCreated` — same
@@ -414,9 +595,36 @@ How a window created by moving existing tabs announces itself. Three paths, two 
   28989ms  tabs.onActivated      gr2  previous:gr2  [winA]
   ```
 
+  The same drag with `windows.onFocusChanged` watched (re-run in November 2026 on Firefox 161): the
+  press activates the dragged tab first (§13), and the new window takes the focus by way of no
+  window right after `windows.onCreated`, before the two `tabs.onActivated`.
+
+  ```text
+  19528ms  tabs.onActivated        gr2  previous:keep1
+  20942ms  tabs.onDetached         gr2  from index:2
+  20942ms  tabs.onAttached         gr2  to index:0  [winA]
+  20942ms  windows.onCreated       winA  type:normal
+  20952ms  windows.onFocusChanged  none
+  20957ms  windows.onFocusChanged  winA
+  20997ms  tabs.onActivated        keep2  previous:-
+  20997ms  tabs.onActivated        gr2  previous:gr2  [winA]
+  ```
+
 - **`windows.create({tabId})` with a group member behaves exactly like the mouse drag**: attach
   delivered before `windows.onCreated`, no initial tab, the tab arrives ungrouped, the source
-  group survives. (R9.05)
+  group survives. (R9.05) The focus and the `tabs.onActivated` of the moved tab come the same way;
+  the tab was not the active one of its window, so no other tab is activated there. Where the
+  resolve stands — BEHAVIOR-CREATE-TABS.md §69.
+
+  ```text
+     90ms  tabs.onDetached         gr2  from index:2
+     90ms  tabs.onAttached         gr2  to index:0  [winA]
+     90ms  windows.onCreated       winA  type:normal
+     99ms  windows.onFocusChanged  none
+    103ms  windows.onFocusChanged  winA
+    134ms  tabs.onActivated        gr2  previous:gr2  [winA]
+  (1 tabs.onUpdated dropped, only these keys were kept: groupId/hidden)
+  ```
 
 The two orders are the trap: a moved GROUP announces the window first, a moved single tab
 announces the tab first. Per-window state initialized in `windows.onCreated` is already too late
@@ -454,6 +662,26 @@ Scene closed with the window's X button, restored with Ctrl+Shift+N — came bac
 
   `unknown1`/`unknown2` are resHid1/resHid2 under their fresh ids — the harness had not learned
   their names yet at event time; the final state confirms exactly those two tabs are hidden.
+
+- **The restored window takes the focus after its last tab is created**: `windows.onFocusChanged`
+  to no window, then to the restored window, a few ms after the `{hidden: true}` updates. (R9.04,
+  re-run in November 2026 on Firefox 161 with `windows.onFocusChanged` watched; `winB` and
+  `restored` are one window)
+
+  ```text
+   6111ms  tabs.onCreated          res1  index:0 group:-1  [restored]
+   6111ms  tabs.onActivated        res1  previous:-  [restored]
+   6111ms  windows.onCreated       winB  type:normal
+   6124ms  tabGroups.onCreated     🟥  title:"R" color:blue collapsed:false  [winB]
+   6125ms  tabs.onCreated          resGr1  index:1 group:🟥  [restored]
+   6125ms  tabs.onCreated          resHid1  index:2 group:🟥  [restored]
+   6125ms  tabs.onCreated          resGr2  index:3 group:🟥  [restored]
+   6125ms  tabs.onCreated          resHid2  index:4 group:-1  [restored]
+   6127ms  tabs.onUpdated          resHid1  {hidden: true}  [restored]
+   6127ms  tabs.onUpdated          resHid2  {hidden: true}  [restored]
+   6130ms  windows.onFocusChanged  none
+   6134ms  windows.onFocusChanged  restored
+  ```
 
 ## 19. Pinning a member (`tabs.update({pinned})`)
 
@@ -709,6 +937,557 @@ still has members. (R10.01)
   | `tabs.remove([gr2])  — the last member, the group dies now` | | | |
   | after 2 | keep* | | |
 
+## 27. The events of `tabs.group`, `tabs.ungroup` and `tabGroups.update` come before the resolve; groups left without a tab by one call tell it in the order they were made in
+
+§27–§37 come from `round-46`, run in November 2026 on Firefox 161. The line "<call> resolved" in a
+log stands where the promise of the call settled, "<call> rejected" where it was refused. A
+`windows.onFocusChanged` line with the name of the scene window, which was in focus and stays in
+focus, is no event of the call: a listener that was just added is told the window in focus once, at
+the first change of the active tab of that window (BEHAVIOR-CREATE-TABS.md §70).
+
+- **Every event of the three calls comes before the resolve.** (R46.01–R46.05; the logs of
+  R46.02 and R46.03: §3)
+
+  R46.01, `tabs.group({tabIds: [gr3, gr1, gr2]})`, the table of §3:
+
+  ```text
+      4ms  tabGroups.onCreated   🟥  title:"" color:blue collapsed:false
+      4ms  tabs.onMoved          gr1  0 → 4
+      5ms  tabs.onMoved          gr2  1 → 4
+      5ms  tabs.onUpdated        gr3  {groupId: 🟥}
+      5ms  tabs.onUpdated        gr1  {groupId: 🟥}
+      5ms  tabs.onUpdated        gr2  {groupId: 🟥}
+      6ms  tabs.group resolved   the group 🟥
+  ```
+
+- **One `tabs.ungroup` that leaves several groups without a tab: `tabGroups.onRemoved` of every
+  group comes first, in the order the groups were MADE in** — not the order of the array and not
+  the order of the strip. Then `tabs.onUpdated {groupId: -1}` of the tabs, in the order of the
+  array. (R46.04; the groups were made 🟥, 🟩, 🟦, each of one tab)
+
+| tab index | 0 | 1 | 2 | 3 |
+| - | - | - | - | - |
+| before | x* | 🟩 a | 🟦 b | 🟥 c |
+| `tabs.ungroup([b, c, a])  // each is the only tab of its group` — settled 257 ms | | | | |
+| after | x* | a | b | c |
+
+```text
+    7ms  tabGroups.onRemoved    🟥  title:"made first" color:blue collapsed:false isWindowClosing:false
+    7ms  tabGroups.onRemoved    🟩  title:"made second" color:purple collapsed:false isWindowClosing:false
+    7ms  tabGroups.onRemoved    🟦  title:"made third" color:cyan collapsed:false isWindowClosing:false
+    7ms  tabs.onUpdated         b  {groupId: -1}
+    7ms  tabs.onUpdated         c  {groupId: -1}
+    8ms  tabs.onUpdated         a  {groupId: -1}
+    8ms  tabs.ungroup resolved
+```
+
+- **`tabGroups.update` with several properties tells one `tabGroups.onUpdated` for each property
+  that changes, in the order `collapsed`, `color`, `title`**, each with the group as it is by then.
+  The same call again tells nothing and resolves; the resolve carries the group. (R46.05:
+  `{title: "T", color: "red", collapsed: true}` twice, then `{collapsed: false}`)
+
+```text
+    3ms  tabGroups.onUpdated        🟥  title:"" color:blue collapsed:true
+    3ms  tabGroups.onUpdated        🟥  title:"" color:red collapsed:true
+    3ms  tabGroups.onUpdated        🟥  title:"T" color:red collapsed:true
+    3ms  tabGroups.update resolved  🟥  title:"T" color:red collapsed:true
+    1ms  tabGroups.update resolved  🟥  title:"T" color:red collapsed:true
+    2ms  tabGroups.onUpdated        🟥  title:"T" color:red collapsed:false
+    2ms  tabGroups.update resolved  🟥  title:"T" color:red collapsed:false
+```
+
+## 28. `tabGroups.move`: the index is the one the first tab of the group is asked to stand at; inside a window the tabs tell `tabs.onMoved`, in another window they are detached and attached and tell the group once more
+
+- **Inside the window: `tabs.onMoved` of every tab of the group, then `tabGroups.onMoved`, then the
+  resolve with the group.** On the way towards the end of the strip the LAST tab of the group tells
+  its move first, on the way towards the start the first one. `{index: -1}` is the end of the strip.
+  A move to the index the group stands at tells nothing and resolves. (R46.06)
+
+| tab index | 0 | 1 | 2 | 3 | 4 |
+| - | - | - | - | - | - |
+| before | a* | 🟥 g1 | 🟥 g2 | b | c |
+| `tabGroups.move(🟥, {index: -1})` — settled 263 ms | | | | | |
+| after | a* | b | c | 🟥 g1 | 🟥 g2 |
+| `tabGroups.move(🟥, {index: 0})` — settled 258 ms | | | | | |
+| after 2 | 🟥 g1 | 🟥 g2 | a* | b | c |
+| `tabGroups.move(🟥, {index: 2})` — settled 261 ms | | | | | |
+| after 3 | a* | b | 🟥 g1 | 🟥 g2 | c |
+| `tabGroups.move(🟥, {index: 2})  // the index the group stands at` — settled 262 ms | | | | | |
+| after 4 | a* | b | 🟥 g1 | 🟥 g2 | c |
+
+```text
+    4ms  tabs.onMoved             g2  2 → 4
+    4ms  tabs.onMoved             g1  1 → 3
+    4ms  tabGroups.onMoved        🟥  title:"G" color:blue collapsed:false
+    5ms  tabGroups.move resolved  🟥  title:"G" color:blue collapsed:false
+    2ms  tabs.onMoved             g1  3 → 0
+    2ms  tabs.onMoved             g2  4 → 1
+    2ms  tabGroups.onMoved        🟥  title:"G" color:blue collapsed:false
+    2ms  tabGroups.move resolved  🟥  title:"G" color:blue collapsed:false
+    2ms  tabs.onMoved             g2  1 → 3
+    4ms  tabs.onMoved             g1  0 → 2
+    4ms  tabGroups.onMoved        🟥  title:"G" color:blue collapsed:false
+    4ms  tabGroups.move resolved  🟥  title:"G" color:blue collapsed:false
+    2ms  tabGroups.move resolved  🟥  title:"G" color:blue collapsed:false
+```
+
+- **An index between the tabs of another group, and an index among the pinned tabs, are refused**;
+  the index is read with the group taken out of the strip. A group steps over another group as a
+  whole. (R46.07)
+
+| tab index | 0 | 1 | 2 | 3 | 4 | 5 |
+| - | - | - | - | - | - | - |
+| before | p*(p) | 🟥 g1 | 🟥 g2 | a | 🟩 h1 | 🟩 h2 |
+| `tabGroups.move(🟥, {index: 3})  // with the group taken out, index 3 is between h1 and h2` — settled 255 ms | | | | | | |
+| after | p*(p) | 🟥 g1 | 🟥 g2 | a | 🟩 h1 | 🟩 h2 |
+| `tabGroups.move(🟥, {index: 0})  // the index of the pinned tab` — settled 261 ms | | | | | | |
+| after 2 | p*(p) | 🟥 g1 | 🟥 g2 | a | 🟩 h1 | 🟩 h2 |
+| `tabGroups.move(🟥, {index: 4})  // past the other group` — settled 266 ms | | | | | | |
+| after 3 | p*(p) | a | 🟩 h1 | 🟩 h2 | 🟥 g1 | 🟥 g2 |
+
+```text
+    1ms  tabGroups.move rejected  Cannot move the group to an index that is in the middle of another group.
+    2ms  tabGroups.move rejected  Cannot move the group to an index that is in the middle of pinned tabs.
+    3ms  tabs.onMoved             g2  2 → 5
+    3ms  tabs.onMoved             g1  1 → 4
+    4ms  tabGroups.onMoved        🟥  title:"G" color:blue collapsed:false
+    4ms  tabGroups.move resolved  🟥  title:"G" color:blue collapsed:false
+```
+
+- **To another window the group goes with the id it had**: `tabs.onDetached` and `tabs.onAttached`
+  of every tab, in the order of the group, then `tabGroups.onMoved` with the new window, then
+  **`tabs.onUpdated {groupId}` of every tab, with the same id** — which the menu item "Move Group
+  to New Window" does not tell (§16, §17) — then the resolve with the group in its new window. The
+  window in focus stays in focus. (R46.08; the active tab of the scene window is not in the group)
+
+| tab index | 0 | 1 | 2 | 3 |
+| - | - | - | - | - |
+| before (scene) | a* | 🟥 g1 | 🟥 g2 | b |
+| before (second) | s1* | s2 | | |
+| `tabGroups.move(🟥, {windowId: second, index: 1})  // the scene window is in focus, the active tab is not in the group` — settled 265 ms | | | | |
+| after (scene) | a* | b | | |
+| after (second) | s1* | 🟥 g1 | 🟥 g2 | s2 |
+
+```text
+   32ms  tabs.onDetached          g1  from index:1
+   32ms  tabs.onAttached          g1  to index:1  [second]
+   33ms  tabs.onDetached          g2  from index:1
+   33ms  tabs.onAttached          g2  to index:2  [second]
+   34ms  tabGroups.onMoved        🟥  title:"G" color:blue collapsed:false  [second]
+   35ms  tabs.onUpdated           g1  {groupId: 🟥}  [second]
+   35ms  tabs.onUpdated           g2  {groupId: 🟥}  [second]
+   35ms  tabGroups.move resolved  🟥  title:"G" color:blue collapsed:false  [second]
+(4 tabs.onUpdated dropped, only these keys were kept: groupId/hidden/pinned/mutedInfo)
+```
+
+## 29. `tabs.group` with a `groupId` takes the window in focus as the window of the call: a tab right before a group of ANOTHER window goes to the end of the group
+
+- **Without `createProperties` the join of §23 holds only while the window of the group is the
+  window in focus.** With another window in focus, a tab that stands right before the group does
+  not join in place: it is moved to the END of the group, with `tabs.onMoved`. (R46.09, the scene of
+  R26.05; the call comes from the background)
+- **`createProperties: {windowId}` next to `groupId` is accepted, and with the window of the group
+  named the tab joins in place**, whatever window is in focus. (R46.09)
+
+| tab index | 0 | 1 | 2 | 3 | 4 |
+| - | - | - | - | - | - |
+| before | k* | x | 🟥 gr1 | 🟥 gr2 | y |
+| `tabs.group({tabIds: [x], groupId: 🟥})  // no createProperties; x stands right before the group, another window is in focus` — settled 260 ms | | | | | |
+| after | k* | 🟥 gr1 | 🟥 gr2 | 🟥 x | y |
+| `tabs.group({tabIds: [k], groupId: 🟥, createProperties: {windowId: scene}})  // the window of the group named; k stands right before the group` — settled 264 ms | | | | | |
+| after 2 | 🟥 k* | 🟥 gr1 | 🟥 gr2 | 🟥 x | y |
+
+```text
+    3ms  tabs.onMoved          x  1 → 3
+    3ms  tabs.onUpdated        x  {groupId: 🟥}
+    4ms  tabs.group resolved   the group 🟥
+    4ms  tabs.onUpdated        k  {groupId: 🟥}
+    4ms  tabs.group resolved   the group 🟥
+```
+
+## 30. `tabs.create` with an opener that is in a group: the tab is born in the group of its opener, whatever the index
+
+- **With an `index`: the group of the opener wins over the rule of §7.** An index held by a tab of
+  no group, and an index held by a tab of ANOTHER group, both put the tab right after the last tab
+  of the opener's group. The index of the FIRST tab of the opener's group is kept, and the tab is
+  born in the group there — where a tab without an opener lands before the group and joins nothing
+  (§7). (R46.10)
+
+| tab index | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 |
+| - | - | - | - | - | - | - | - | - | - | - |
+| before | x* | 🟥 p | 🟥 g2 | y | 🟩 h1 | 🟩 h2 | z | | | |
+| `tabs.create(c1, {openerTabId: p, index: <the index of z>})  // z is in no group, far from the group of p` — settled 245 ms | | | | | | | | | | |
+| after | x* | 🟥 p | 🟥 g2 | 🟥 ➕c1→p | y | 🟩 h1 | 🟩 h2 | z | | |
+| `tabs.create(c2, {openerTabId: p, index: <the index of h2>})  // h2 is the second tab of ANOTHER group` — settled 270 ms | | | | | | | | | | |
+| after 2 | x* | 🟥 p | 🟥 g2 | 🟥 ➕c1→p | 🟥 ➕c2→p | y | 🟩 h1 | 🟩 h2 | z | |
+| `tabs.create(c3, {openerTabId: p, index: <the index of p>})  // p is the first tab of its own group` — settled 272 ms | | | | | | | | | | |
+| after 3 | x* | 🟥 ➕c3→p | 🟥 p | 🟥 g2 | 🟥 ➕c1→p | 🟥 ➕c2→p | y | 🟩 h1 | 🟩 h2 | z |
+
+```text
+    9ms  tabs.onCreated        c1  index:3 group:🟥 active:false hidden:false pinned:false
+    9ms  tabs.create resolved  c1  index:3 group:🟥 active:false hidden:false pinned:false
+   14ms  tabs.onCreated        c2  index:4 group:🟥 active:false hidden:false pinned:false
+   14ms  tabs.create resolved  c2  index:4 group:🟥 active:false hidden:false pinned:false
+   13ms  tabs.onCreated        c3  index:1 group:🟥 active:false hidden:false pinned:false
+   13ms  tabs.create resolved  c3  index:1 group:🟥 active:false hidden:false pinned:false
+```
+
+- **Without an index: under `relatedAfterCurrent` the tab lands right after its opener, the next
+  one of the same opener right after the first, both in the group; under `atEnd` the tab lands
+  right after the last tab of the group, not at the end of the strip.** The opener is not the
+  active tab. (R46.11; `c1`, `c2` under `relatedAfterCurrent`, `c3` under `atEnd`)
+
+| tab index | 0 | 1 | 2 | 3 | 4 | 5 | 6 |
+| - | - | - | - | - | - | - | - |
+| before | x* | 🟥 p | 🟥 g2 | y | | | |
+| `tabs.create(c1, {openerTabId: p})  // relatedAfterCurrent; p is not the active tab` — settled 247 ms | | | | | | | |
+| after | x* | 🟥 p | 🟥 ➕c1→p | 🟥 g2 | y | | |
+| `tabs.create(c2, {openerTabId: p})  // the second tab of the same opener` — settled 245 ms | | | | | | | |
+| after 2 | x* | 🟥 p | 🟥 ➕c1→p | 🟥 ➕c2→p | 🟥 g2 | y | |
+| `tabs.create(c3, {openerTabId: p})  // atEnd` — settled 264 ms | | | | | | | |
+| after 3 | x* | 🟥 p | 🟥 ➕c1→p | 🟥 ➕c2→p | 🟥 g2 | 🟥 ➕c3→p | y |
+
+```text
+   10ms  tabs.onCreated        c1  index:2 group:🟥 active:false hidden:false pinned:false
+   10ms  tabs.create resolved  c1  index:2 group:🟥 active:false hidden:false pinned:false
+    5ms  tabs.onCreated        c2  index:3 group:🟥 active:false hidden:false pinned:false
+    5ms  tabs.create resolved  c2  index:3 group:🟥 active:false hidden:false pinned:false
+   13ms  tabs.onCreated        c3  index:5 group:🟥 active:false hidden:false pinned:false
+   13ms  tabs.create resolved  c3  index:5 group:🟥 active:false hidden:false pinned:false
+```
+
+## 31. A tab that arrives in a COLLAPSED group expands it
+
+- **`tabs.create` at an index inside a collapsed group: the group expands, `tabGroups.onUpdated
+  {collapsed: false}` comes first, then `tabs.onCreated` with the group, then the resolve.** The
+  call has `active: false`. (R46.12)
+
+| tab index | 0 | 1 | 2 | 3 | 4 |
+| - | - | - | - | - | - |
+| before | x* | 🟥 gr1 | 🟥 gr2 | y | |
+| `tabs.create(n1, {index: 2})  // that index holds gr2, the second tab of the collapsed group` — settled 248 ms | | | | | |
+| after | x* | 🟥 gr1 | 🟥 ➕n1 | 🟥 gr2 | y |
+
+```text
+    7ms  tabGroups.onUpdated   🟥  title:"G" color:blue collapsed:false
+    7ms  tabs.onCreated        n1  index:2 group:🟥 active:false hidden:false pinned:false
+    7ms  tabs.create resolved  n1  index:2 group:🟥 active:false hidden:false pinned:false
+```
+
+- **`tabs.move` of a tab of another window to such an index: the same `tabGroups.onUpdated`, before
+  `tabs.onDetached` and `tabs.onAttached`**; the tab joins the group silently, as §20 says.
+  (R46.13)
+
+| tab index | 0 | 1 | 2 | 3 | 4 |
+| - | - | - | - | - | - |
+| before (scene) | x* | 🟥 gr1 | 🟥 gr2 | y | |
+| before (second) | s1* | m | | | |
+| `tabs.move(m, {windowId: scene, index: 2})  // that index holds gr2, the second tab of the collapsed group` — settled 262 ms | | | | | |
+| after (scene) | x* | 🟥 gr1 | 🟥 m | 🟥 gr2 | y |
+| after (second) | s1* | | | | |
+
+```text
+   11ms  tabGroups.onUpdated   🟥  title:"G" color:blue collapsed:false
+   11ms  tabs.onDetached       m  from index:1  [second]
+   11ms  tabs.onAttached       m  to index:2
+   12ms  tabs.move resolved    m index:2 group:🟥
+```
+
+## 32. The last tabs of a group leave its window: the group is gone, the tabs tell no `groupId`
+
+- **`tabs.move` of every tab of a group to another window: the tabs arrive without a group, and
+  `tabGroups.onRemoved` comes after the last `tabs.onAttached` and before the resolve.** No
+  `tabs.onUpdated {groupId: -1}` is told, as for a single tab that leaves (§16). (R46.14; the
+  active tab of the scene window is not in the group)
+
+| tab index | 0 | 1 | 2 | 3 |
+| - | - | - | - | - |
+| before (scene) | a* | 🟥 g1 | 🟥 g2 | b |
+| before (second) | s1* | | | |
+| `tabs.move([g1, g2], {windowId: second, index: -1})  // the whole group; the active tab of the scene window is not in it` — settled 264 ms | | | | |
+| after (scene) | a* | b | | |
+| after (second) | s1* | g1 | g2 | |
+
+```text
+   16ms  tabs.onDetached       g1  from index:1
+   16ms  tabs.onAttached       g1  to index:1  [second]
+   16ms  tabs.onDetached       g2  from index:1
+   16ms  tabs.onAttached       g2  to index:2  [second]
+   17ms  tabGroups.onRemoved   🟥  title:"G" color:blue collapsed:false isWindowClosing:false
+   19ms  tabs.move resolved    g1 index:1 group:-1  [second] | g2 index:2 group:-1  [second]
+```
+
+- **`windows.create({tabId})` with the only tab of a group: `tabGroups.onRemoved` comes late** —
+  after the new window took the focus, right before the `tabs.onActivated` of the moved tab and
+  before the resolve. (R46.15; the tab is not the active one of its window; the events of such a
+  window: §17, BEHAVIOR-CREATE-TABS.md §69)
+
+| tab index | 0 | 1 | 2 |
+| - | - | - | - |
+| before (scene) | a* | 🟥 g1 | b |
+| before (born) | not created yet | | |
+| `windows.create({tabId: g1})  // g1 is the only tab of its group and not the active tab` — settled 276 ms | | | |
+| after (scene) | a* | b | |
+| after (born) | g1* | | |
+
+```text
+  137ms  tabs.onDetached          g1  from index:1
+  137ms  tabs.onAttached          g1  to index:0  [born]
+  137ms  windows.onCreated        born  type:normal focused:false
+  151ms  windows.onFocusChanged   none
+  161ms  windows.onFocusChanged   born
+  213ms  tabGroups.onRemoved      🟥  title:"G" color:blue collapsed:false isWindowClosing:false
+  213ms  tabs.onActivated         g1  previous:g1  [born]
+  226ms  windows.create resolved  type:normal focused:true tabs: g1 index:0 group:-1  [a window outside the test]
+```
+
+## 33. Every tab of a group closes: the order of `tabs.onRemoved`, and when the group tells that it is gone
+
+- **`tabs.remove` of a whole group with the active tab among its tabs: the active tab closes last,
+  then `tabs.onActivated` of the tab that takes the focus, then `tabGroups.onRemoved`, then the
+  resolve** (R46.16). The only tab of a group, the active one, closes the same way (R46.17).
+
+| tab index | 0 | 1 | 2 | 3 |
+| - | - | - | - | - |
+| before | keep | 🟥 gr1* | 🟥 gr2 | x |
+| `tabs.remove([gr1, gr2])  // the whole group, gr1 is the active tab` — settled 266 ms | | | | |
+| after | keep | x* | | |
+
+```text
+    6ms  tabs.onRemoved          gr2  isWindowClosing:false
+   15ms  tabs.onRemoved          gr1  isWindowClosing:false
+   16ms  tabs.onActivated        x  previous:-
+   17ms  tabGroups.onRemoved     🟥  title:"R46.16" color:blue collapsed:false isWindowClosing:false
+   17ms  windows.onFocusChanged  scene
+   17ms  tabs.remove resolved
+```
+
+- **The tabs of a WHOLE group close after the listed tabs that are not in such a group, and in the
+  order of the strip, whatever the order of the array** (R46.18: `[a2, o1, a1]` closes `o1`, `a1`,
+  `a2`). **Several whole groups close in the order the array names them, and tell
+  `tabGroups.onRemoved` in the order they were MADE in**, after every `tabs.onRemoved` and before
+  the resolve (R46.18: the groups were made 🟥, 🟩, 🟦, 🟨).
+
+| tab index | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+| - | - | - | - | - | - | - | - | - |
+| before | keep* | 🟥 a1 | 🟥 a2 | o1 | 🟨 d1 | 🟩 b1 | 🟦 c1 | z |
+| `tabs.remove([a2, o1, a1])  // the whole group 🟥 and o1, a tab outside it that stands after it` — settled 272 ms | | | | | | | | |
+| after | keep* | 🟨 d1 | 🟩 b1 | 🟦 c1 | z | | | |
+| `tabs.remove([c1, d1, b1])  // three whole groups of one tab each` — settled 272 ms | | | | | | | | |
+| after 2 | keep* | z | | | | | | |
+
+```text
+    7ms  tabs.onRemoved        o1  isWindowClosing:false
+   14ms  tabs.onRemoved        a1  isWindowClosing:false
+   14ms  tabs.onRemoved        a2  isWindowClosing:false
+   17ms  tabGroups.onRemoved   🟥  title:"R46.18 A" color:blue collapsed:false isWindowClosing:false
+   30ms  tabs.remove resolved
+   12ms  tabs.onRemoved        c1  isWindowClosing:false
+   12ms  tabs.onRemoved        d1  isWindowClosing:false
+   13ms  tabs.onRemoved        b1  isWindowClosing:false
+   14ms  tabGroups.onRemoved   🟩  title:"R46.18 B" color:purple collapsed:false isWindowClosing:false
+   16ms  tabGroups.onRemoved   🟦  title:"R46.18 C" color:cyan collapsed:false isWindowClosing:false
+   16ms  tabGroups.onRemoved   🟨  title:"R46.18 D" color:orange collapsed:false isWindowClosing:false
+   22ms  tabs.remove resolved
+```
+
+- **A tab the USER closes stays a tab of its group until it has left the strip** — the time of
+  BEHAVIOR-REMOVE-TABS.md §4. The only tab of a group: `tabGroups.onRemoved` comes some 110 ms
+  after `tabs.onRemoved` (R46.26). A group of two: the other tab ungrouped right at the
+  `tabs.onRemoved` of the closed one leaves a group that still exists at the resolve of
+  `tabs.ungroup`, and `tabGroups.onRemoved` comes when the closed tab is gone (R46.27). Both closed
+  tabs were not the active one; the close was animated.
+
+  R46.26, `keep* | 🟥 gr1 | x`, the user closes `gr1`:
+
+  ```text
+  26843ms  tabs.onRemoved          gr1  isWindowClosing:false
+  26954ms  tabGroups.onRemoved     🟥  title:"G" color:blue collapsed:false isWindowClosing:false
+  ```
+
+  R46.27, `keep* | 🟥 g1 | 🟥 g2 | x`, the user closes `g1`:
+
+  ```text
+  13384ms  tabs.onRemoved             g1  isWindowClosing:false
+  13413ms  tabs.onUpdated             g2  {groupId: -1}
+  13421ms  tabs.ungroup(g2) resolved  at the call g1 was still in the strip; the group is still there
+  13500ms  tabGroups.onRemoved        🟥  title:"G" color:blue collapsed:false isWindowClosing:false
+  ```
+
+## 34. A window that closes with a group in it: `tabGroups.onRemoved {isWindowClosing: true}` stands next to `windows.onRemoved`, on the side its listener was added on
+
+- **After the `tabs.onRemoved` of every tab come `tabGroups.onRemoved` with `isWindowClosing: true`
+  and `windows.onRemoved`, then the resolve of `windows.remove`.** Which of the two comes first is
+  the order the add-on ADDED the listeners of the two events in: the listener of
+  `tabGroups.onRemoved` added first — the group first (R46.19); the listener of `windows.onRemoved`
+  added first — the window first (R46.20). The window is not the one in focus.
+
+| tab index | 0 | 1 | 2 |
+| - | - | - | - |
+| before (scene) | keep* | | |
+| before (second) | w1* | 🟥 g1 | 🟥 g2 |
+| `windows.remove(second)  // not the window in focus; a group of two tabs and a tab outside it` — settled 283 ms | | | |
+| after (scene) | keep* | | |
+| after (second) | closed | | |
+
+R46.19, the listener of `tabGroups.onRemoved` was added first:
+
+```text
+   10ms  tabs.onRemoved           w1  isWindowClosing:true  [second]
+   10ms  tabs.onRemoved           g1  isWindowClosing:true  [second]
+   10ms  tabs.onRemoved           g2  isWindowClosing:true  [second]
+   10ms  tabGroups.onRemoved      🟥  title:"R46.19" color:blue collapsed:false  [second] isWindowClosing:true
+   10ms  windows.onRemoved        second
+   10ms  windows.remove resolved
+```
+
+R46.20, the listener of `windows.onRemoved` was added first:
+
+```text
+   17ms  tabs.onRemoved           w1  isWindowClosing:true  [second]
+   18ms  tabs.onRemoved           g1  isWindowClosing:true  [second]
+   18ms  tabs.onRemoved           g2  isWindowClosing:true  [second]
+   18ms  windows.onRemoved        second
+   18ms  tabGroups.onRemoved      🟥  title:"R46.20" color:blue collapsed:false  [second] isWindowClosing:true
+   18ms  windows.remove resolved
+```
+
+## 35. `tabs.group` of a pinned tab, of tabs that are in a group, of a tab of another window
+
+- **A pinned tab is unpinned and grouped**: `tabGroups.onCreated`, `tabs.onUpdated {pinned:
+  false}`, then `tabs.onUpdated {groupId}` of every tab. (R46.21; the only pinned tab of the
+  window, it does not move)
+
+| tab index | 0 | 1 | 2 |
+| - | - | - | - |
+| before | p*(p) | a | b |
+| `tabs.group({tabIds: [p, a]})  // p is pinned` — settled 258 ms | | | |
+| after | 🟥 p* | 🟥 a | b |
+
+```text
+    4ms  tabGroups.onCreated   🟥  title:"" color:blue collapsed:false
+    5ms  tabs.onUpdated        p  {pinned: false}
+    5ms  tabs.onUpdated        p  {groupId: 🟥}
+    5ms  tabs.onUpdated        a  {groupId: 🟥}
+    5ms  tabs.group resolved   the group 🟥
+```
+
+- **A new group never stands inside another one.** When the first tab of `tabIds` is a tab of a
+  group and not the first one, the new group is made right AFTER that group, and the tab moves
+  there — the rule of §3, "the first tab does not move", does not hold for it. The ONLY tab of a
+  group put into a new group stays in place. **A tab that goes from a group to
+  another tells the new `groupId` alone**; a group left without a tab tells `tabGroups.onRemoved`
+  after `tabGroups.onCreated` of the new one and before the `tabs.onUpdated`. A join (§23) takes a
+  tab of another group like any other tab. (R46.22)
+
+| tab index | 0 | 1 | 2 | 3 | 4 |
+| - | - | - | - | - | - |
+| before | x* | 🟥 a1 | 🟥 a2 | 🟥 a3 | y |
+| `tabs.group({tabIds: [a2, y]})  // a2 is the middle tab of 🟥, y is in no group` — settled 255 ms | | | | | |
+| after | x* | 🟥 a1 | 🟥 a3 | 🟩 a2 | 🟩 y |
+| `tabs.group({tabIds: [a1], groupId: <the new group>})  // a tab of 🟥 joins the other group` — settled 260 ms | | | | | |
+| after 2 | x* | 🟥 a3 | 🟩 a1 | 🟩 a2 | 🟩 y |
+| `tabs.group({tabIds: [a3]})  // the last tab of 🟥 into a new group` — settled 259 ms | | | | | |
+| after 3 | x* | 🟦 a3 | 🟩 a1 | 🟩 a2 | 🟩 y |
+
+```text
+    3ms  tabGroups.onCreated   🟩  title:"" color:purple collapsed:false
+    3ms  tabs.onMoved          a2  2 → 3
+    4ms  tabs.onUpdated        a2  {groupId: 🟩}
+    4ms  tabs.onUpdated        y  {groupId: 🟩}
+    4ms  tabs.group resolved   the group 🟩
+    1ms  tabs.onMoved          a1  1 → 2
+    1ms  tabs.onUpdated        a1  {groupId: 🟩}
+    1ms  tabs.group resolved   the group 🟩
+    6ms  tabGroups.onCreated   🟦  title:"" color:cyan collapsed:false
+    6ms  tabGroups.onRemoved   🟥  title:"A" color:blue collapsed:false isWindowClosing:false
+    7ms  tabs.onUpdated        a3  {groupId: 🟦}
+    7ms  tabs.group resolved   the group 🟦
+```
+
+- **A tab of another window comes to the window of the group**: `tabs.onDetached` and
+  `tabs.onAttached` at the end of the strip, then it tells its group like the tabs of the window —
+  for a new group and for a join alike. (R46.23; the tabs of the other window are not its active
+  tab, the window of the group is in focus)
+
+| tab index | 0 | 1 | 2 | 3 |
+| - | - | - | - | - |
+| before (scene) | a* | b | | |
+| before (second) | s1* | m | n | |
+| `tabs.group({tabIds: [b, m], createProperties: {windowId: scene}})  // m is a tab of the other window` — settled 263 ms | | | | |
+| after (scene) | a* | 🟥 b | 🟥 m | |
+| after (second) | s1* | n | | |
+| `tabs.group({tabIds: [n], groupId: 🟥})  // n is a tab of the other window, the scene window is in focus` — settled 264 ms | | | | |
+| after 2 (scene) | a* | 🟥 b | 🟥 m | 🟥 n |
+| after 2 (second) | s1* | | | |
+
+```text
+   12ms  tabGroups.onCreated   🟥  title:"" color:blue collapsed:false
+   13ms  tabs.onDetached       m  from index:1  [second]
+   13ms  tabs.onAttached       m  to index:2
+   14ms  tabs.onUpdated        b  {groupId: 🟥}
+   15ms  tabs.onUpdated        m  {groupId: 🟥}
+   15ms  tabs.group resolved   the group 🟥
+   12ms  tabs.onDetached       n  from index:1  [second]
+   12ms  tabs.onAttached       n  to index:3
+   13ms  tabs.onUpdated        n  {groupId: 🟥}
+   13ms  tabs.group resolved   the group 🟥
+(4 tabs.onUpdated dropped, only these keys were kept: groupId/hidden/pinned/mutedInfo)
+```
+
+## 36. `tabs.move` of the active tab of a window into a window with a group, together with a tab of that window: the tab tells its group after the window that lost its active tab told the next one
+
+- **The order is: the detach and the attach of the tab that arrives, `tabs.onMoved` of the tab of
+  the window, `tabs.onActivated` of the tab that takes the focus in the window that lost its active
+  tab, then `tabs.onUpdated {groupId}` of the tab that changed its group by the rule of §11, then
+  the resolve.** The tab that arrived joined silently (§20). (R46.24)
+
+| tab index | 0 | 1 | 2 | 3 | 4 |
+| - | - | - | - | - | - |
+| before (scene) | a* | n | | | |
+| before (second) | k* | 🟥 g1 | 🟥 g2 | s | |
+| `tabs.move([a, s], {windowId: second, index: 2})  // a is the active tab of the scene window; index 2 of second holds g2; s is a tab of second` — settled 267 ms | | | | | |
+| after (scene) | n* | | | | |
+| after (second) | k* | 🟥 g1 | 🟥 a | 🟥 s | 🟥 g2 |
+
+```text
+   14ms  tabs.onDetached         a  from index:0
+   15ms  tabs.onAttached         a  to index:2  [second]
+   15ms  tabs.onMoved            s  4 → 3  [second]
+   16ms  tabs.onActivated        n  previous:-
+   16ms  windows.onFocusChanged  scene
+   16ms  tabs.onUpdated          s  {groupId: 🟥}  [second]
+   16ms  tabs.move resolved      a index:2 group:🟥  [second] | s index:3 group:🟥  [second]
+(2 tabs.onUpdated dropped, only these keys were kept: groupId/hidden/pinned/mutedInfo)
+```
+
+## 37. `tabs.update` that pins a tab and mutes or activates it by the same call: `tabs.onMoved` of the pin comes first
+
+- **The move of the pin is told before what the call did to the tab before the pin**: `tabs.onMoved`,
+  then `tabs.onUpdated {mutedInfo}`, then `tabs.onUpdated {pinned: true}`; with `active: true` —
+  `tabs.onMoved`, `tabs.onActivated`, `tabs.onUpdated {pinned: true}`. (R46.25; the tabs are in no
+  group)
+
+| tab index | 0 | 1 | 2 |
+| - | - | - | - |
+| before | a* | b | c |
+| `tabs.update(c, {muted: true, pinned: true})` — settled 261 ms | | | |
+| after | c(p) | a* | b |
+| `tabs.update(b, {active: true, pinned: true})` — settled 261 ms | | | |
+| after 2 | c(p) | b*(p) | a |
+
+```text
+    4ms  tabs.onMoved            c  2 → 0
+    4ms  tabs.onUpdated          c  {mutedInfo: {"muted":true,"reason":"extension","extensionId":"stg-behavior-tests@drive4ik"}}
+    4ms  tabs.onUpdated          c  {pinned: true}
+    4ms  tabs.update resolved    index:0 group:-1 active:false hidden:false pinned:true mutedInfo:{"muted":true,"reason":"extension","extensionId":"stg-behavior-tests@drive4ik"}
+   11ms  tabs.onMoved            b  2 → 1
+   12ms  tabs.onActivated        b  previous:a
+   13ms  tabs.onUpdated          b  {pinned: true}
+   13ms  tabs.update resolved    index:1 group:-1 active:true hidden:false pinned:true mutedInfo:{"muted":false}
+   18ms  windows.onFocusChanged  scene
+```
+
 ## Implications for STG code
 
 1. **Do not move tabs as an array to `{index: -1}`/`{index: 0}` if their native groups must be
@@ -767,4 +1546,22 @@ still has members. (R10.01)
 16. **A join into an existing span keeps an adjacent tab in place and pulls a distant one to the
     near edge; a join of a member is a no-op** (§23) — `Tabs.recreate` places a copy at its
     original's slot, one slot further for the first member of a span (§7, §25), and joins the
-    copies the occupant rule left out: they stand next to the span, so the join moves nothing.
+    copies the occupant rule left out: they stand next to the span, so the join moves nothing —
+    while the window of the span is the window of the call (§29, item 17).
+17. **A join into a live span must name the window of the span**: without `createProperties` the
+    browser takes the window in focus as the window of the call, and a tab that stands right before
+    a span of another window lands at its END (§29). `tabs.group({tabIds, groupId,
+    createProperties: {windowId}})` is accepted and joins by the window named.
+18. **A tab created with an opener that is in a live span is born in that span, whatever the
+    index** (§30). A tab that must land by the occupant rule of §7 is created without an opener and
+    linked by `tabs.update` afterwards — `Tabs.createMultiple` and `Tabs.recreate` do so.
+19. **A tab that arrives in a collapsed span expands it** (§31): a `tabGroups.onUpdated
+    {collapsed: false}` may be the browser's answer to a `tabs.create` or a `tabs.move`, not a
+    gesture of the user.
+20. **A span whose last tabs leave the window or close ends by `tabGroups.onRemoved` alone** — no
+    tab tells `groupId: -1` (§32, §33). At a window close the event stands before or after
+    `windows.onRemoved` by the order of the subscriptions (§34): a handler of one must not rely on
+    the other having run.
+21. **A span whose tab the user closed lives until that tab has left the strip** (§33): after the
+    `tabs.onRemoved` of that tab, with every other member taken out, `tabGroups.get` still finds
+    the span.

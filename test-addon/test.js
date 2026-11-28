@@ -54,6 +54,7 @@ export class Test {
 
         this.listeners = [];
         this.queued = [];
+        this.lines = []; // what the log got since the last action, in the order it came
         this.labels = new Map();
         this.mask = text => text;
         this.t0 = Date.now();
@@ -99,6 +100,7 @@ export class Test {
     act(text) {
         this.t0 = Date.now();
         this.lastEventAt = this.t0;
+        this.lines = [];
         this.data.rows.push({kind: 'action', label: text});
     }
 
@@ -311,16 +313,30 @@ export class Test {
         this.record(spec, text);
     }
 
+    // a line of the log; sequence() keeps it too
     record(spec, text, at = this.ms()) {
-        this.queued.push({at, spec, text});
+        const line = {at, spec, text};
+
+        this.queued.push(line);
+        this.lines.push(line);
+    }
+
+    // the text of a line as the report shows it, built when it is asked for: a tab the action created has its name by then
+    lineText({text}) {
+        return this.mask(typeof text === 'function' ? text() : text);
+    }
+
+    // the lines of the log since the last action, in the order they came and without their time: the shape an
+    // expectation compares
+    sequence() {
+        return this.lines.map(line => `${line.spec}  ${this.lineText(line)}`.trimEnd());
     }
 
     flushEvents() {
         const width = Math.max(22, ...this.queued.map(({spec}) => spec.length + 2));
 
-        for (const {at, spec, text} of this.queued) {
-            const rendered = this.mask(typeof text === 'function' ? text() : text);
-            this.data.events.push(`${String(at).padStart(5)}ms  ${spec.padEnd(width)}${rendered}`);
+        for (const line of this.queued) {
+            this.data.events.push(`${String(line.at).padStart(5)}ms  ${line.spec.padEnd(width)}${this.lineText(line)}`);
         }
 
         this.queued = [];

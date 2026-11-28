@@ -5,6 +5,16 @@ import popup from './popup.vue';
 export default {
     props: ['prompt', 'confirm'],
     components: {popup},
+    computed: {
+        promptValue: {
+            get() {
+                return this.prompt.value;
+            },
+            set(value) {
+                this.prompt.setValue(value);
+            },
+        },
+    },
 };
 
 </script>
@@ -30,7 +40,7 @@ export default {
             ">
             <div class="control is-expanded">
                 <input
-                    v-model.trim="prompt.value"
+                    v-model.trim="promptValue"
                     type="text"
                     class="input"
                     ref="promptInput"

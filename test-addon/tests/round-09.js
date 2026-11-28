@@ -1,6 +1,6 @@
 import {ACTION_WAIT, POLL_WAIT, SETTLE_TIMEOUT, TAB_GROUP_ID_NONE} from '../constants.js';
 import {wait} from '../test.js';
-import {TabsTest, nameFromUrl, openedWindows} from '../tabs.js';
+import {TabsTest, nameFromUrl, openedWindows, isFocusChange} from '../tabs.js';
 
 export const note = `Round 09 — MANUAL: windows born from moved tabs and windows restored from close.
 Every fact so far watched only tabs.* / tabGroups.* — this round adds windows.onCreated/onRemoved
@@ -10,10 +10,14 @@ window ever fires tabs.onCreated, whether a session-restored window is populated
 tabs.onCreated with fresh ids, and what happens to hidden tabs on both trips.
 Recorded in BEHAVIOR-TABGROUPS.md §17, §18. Gesture instructions come as questions during the
 run: do the gesture, wait for the tab bar to settle, then T.visualAnswer('done') — or describe
-what you saw if anything looked odd.`;
+what you saw if anything looked odd.
+Every test asserts the order of its events. The user goes from the console to the window of the
+gesture and back, and every such trip is a windows.onFocusChanged line: an expectation compares
+the other lines, and apart from them the two lines by which the new window takes the focus.
+unknown1 in a log is the initial tab of a window the browser made for a moved group.`;
 
 const WATCH_ALL = [
-    'windows.onCreated', 'windows.onRemoved',
+    'windows.onCreated', 'windows.onRemoved', 'windows.onFocusChanged',
     'tabs.onCreated', 'tabs.onMoved', 'tabs.onUpdated', 'tabs.onRemoved',
     'tabs.onActivated', 'tabs.onDetached', 'tabs.onAttached',
     'tabGroups.onCreated', 'tabGroups.onUpdated', 'tabGroups.onMoved', 'tabGroups.onRemoved',
@@ -54,6 +58,14 @@ class WindowsTest extends TabsTest {
             },
             'windows.onRemoved': ([windowId]) => {
                 return this.winName(windowId);
+            },
+            // the name the window has once the log is written: a window no other event named stays without one
+            'windows.onFocusChanged': ([windowId]) => {
+                if (windowId === browser.windows.WINDOW_ID_NONE) {
+                    return 'none';
+                }
+
+                return () => windowId === this.win ? 'scene' : this.winLabels.get(windowId) ?? 'a window outside the test';
             },
             'tabs.onCreated': ([tab]) => {
                 return () => `${this.known(tab.id)}  index:${tab.index} group:${this.square(tab.groupId) || tab.groupId}${this.winTag(tab.windowId)}`;
@@ -134,6 +146,50 @@ class WindowsTest extends TabsTest {
 
 export const testClass = WindowsTest;
 
+const GROUP = {title: 'G', color: 'blue'};
+const WINDOW_BORN = 'windows.onCreated  winA  type:normal';
+
+const GROUP_MOVED = 'tabGroups.onMoved  🟥  title:"G" color:blue collapsed:false  [winA]';
+const INITIAL_REMOVED = 'tabs.onRemoved  unknown1  isWindowClosing:false  [winA]';
+
+// the lines the members of a group leave on their way to a new window (BEHAVIOR-TABGROUPS.md §17): windows.onCreated
+// first, then the detach and the attach of every member in the order of the group. names - the members, the first of
+// them stands at index 1 of the scene window
+const groupAttachLines = names => [
+    WINDOW_BORN,
+    ...names.flatMap((name, index) => [`tabs.onDetached  ${name}  from index:1`, `tabs.onAttached  ${name}  to index:${index}  [winA]`]),
+];
+
+// the lines gr2 leaves when it becomes a window of its own, the windows.onFocusChanged ones aside (§17): it stood at
+// index 2 of the scene window. isDragged - the user dragged it out: the press activated it first, and keep2 takes
+// the focus in the window it left
+const tabBornLines = ({isDragged}) => [
+    ...isDragged ? ['tabs.onActivated  gr2  previous:keep1'] : [],
+    'tabs.onDetached  gr2  from index:2',
+    'tabs.onAttached  gr2  to index:0  [winA]',
+    WINDOW_BORN,
+    ...isDragged ? ['tabs.onActivated  keep2  previous:-'] : [],
+    'tabs.onActivated  gr2  previous:gr2  [winA]',
+];
+
+// the lines of the log since the last action, the windows.onFocusChanged ones aside
+const eventLines = t => t.sequence().filter(line => !isFocusChange(line));
+
+// the window takes the focus by way of no window right after the line `after`, under the name `focus`
+function expectFocus(t, of, {after, focus}) {
+    const told = t.sequence();
+    const at = told.lastIndexOf(after);
+
+    t.expect(`the window takes the focus by way of no window, right after "${after}" (${of})`, told.slice(at + 1, at + 3), ['windows.onFocusChanged  none', `windows.onFocusChanged  ${focus}`]);
+}
+
+// what the log told since the last action against the journal of a recorded fact: lines - the journal, the
+// windows.onFocusChanged lines aside
+function expectJournal(t, of, {lines, after, focus}) {
+    t.expect(`the events, the windows.onFocusChanged lines aside (${of})`, eventLines(t), lines);
+    expectFocus(t, of, {after, focus});
+}
+
 export const tests = [
 
 {
@@ -141,13 +197,13 @@ export const tests = [
     title: 'menu: move group to a new window — windows.onCreated vs the attaches, the initial tab of the new window',
     async run(t) {
         await t.scene(['keep1', 'gr1', 'gr2', 'gr3', 'keep2']);
-        const liveId = await t.group(['gr1', 'gr2', 'gr3'], {title: 'G'});
+        const liveId = await t.group(['gr1', 'gr2', 'gr3'], GROUP);
 
         t.watch(WATCH_ALL, {updatedKeys: ['groupId', 'hidden']});
         await t.snap('before');
 
         t.act('USER: header context menu → move group to new window');
-        await t.ask('Right-click the group header and pick MOVE GROUP TO NEW WINDOW. Wait for the new window to open and settle, then T.visualAnswer("done")');
+        await t.ask('Right-click the group header and pick MOVE GROUP TO NEW WINDOW. Touch nothing else on the way. Wait for the new window to open and settle, then T.visualAnswer("done")');
         await t.settled();
         await wait(ACTION_WAIT);
         await t.snap('after (scene window)');
@@ -170,6 +226,11 @@ export const tests = [
         t.expectRow('after (scene window)', ['keep1*', 'keep2']);
         t.expect('the group left the scene window', movedTo !== t.win, true);
         t.expect('the group arrived intact, with the SAME live id (R8.08)', memberships, [liveId, liveId, liveId]);
+        expectJournal(t, 'BEHAVIOR-TABGROUPS.md §17', {
+            lines: [...groupAttachLines(['gr1', 'gr2', 'gr3']), GROUP_MOVED, INITIAL_REMOVED, 'tabs.onActivated  gr3  previous:-  [winA]'],
+            after: WINDOW_BORN,
+            focus: 'winA',
+        });
     },
 },
 
@@ -178,14 +239,14 @@ export const tests = [
     title: 'menu: move group to a new window while ONE MEMBER IS HIDDEN — does the hidden member travel',
     async run(t) {
         await t.scene(['keep1', 'gr1', 'hid1', 'gr2', 'keep2']);
-        await t.group(['gr1', 'hid1', 'gr2'], {title: 'G'});
+        await t.group(['gr1', 'hid1', 'gr2'], GROUP);
         await t.hide(['hid1']);
 
         t.watch(WATCH_ALL, {updatedKeys: ['groupId', 'hidden']});
         await t.snap('before');
 
         t.act('USER: header context menu → move group to new window (one member is hidden)');
-        await t.ask('The group has three tabs, one of them (hid1) is hidden by the add-on. Right-click the group header and pick MOVE GROUP TO NEW WINDOW. Wait for quiet, then T.visualAnswer("done") — and mention it if the hidden tab APPEARED anywhere on screen');
+        await t.ask('The group has three tabs, one of them (hid1) is hidden by the add-on. Right-click the group header and pick MOVE GROUP TO NEW WINDOW. Touch nothing else on the way. Wait for quiet, then T.visualAnswer("done") — and mention it if the hidden tab APPEARED anywhere on screen');
         await t.settled();
         await wait(ACTION_WAIT);
         await t.snap('after (scene window)');
@@ -202,6 +263,13 @@ export const tests = [
 
         t.expectRow('after (scene window)', ['keep1*', 'keep2']);
         t.expect('the hidden member traveled and arrived VISIBLE, still a member', [hid.windowId !== t.win, hid.hidden, hid.groupId !== TAB_GROUP_ID_NONE], [true, false, true]);
+
+        // the events of a group without a hidden tab, in the same order, and no {hidden} event among them
+        expectJournal(t, 'BEHAVIOR-TABGROUPS.md §17', {
+            lines: [...groupAttachLines(['gr1', 'hid1', 'gr2']), GROUP_MOVED, INITIAL_REMOVED, 'tabs.onActivated  gr2  previous:-  [winA]'],
+            after: WINDOW_BORN,
+            focus: 'winA',
+        });
     },
 },
 
@@ -216,7 +284,7 @@ export const tests = [
         await t.snap('before');
 
         t.act('USER: drag gr2 out of the window to empty desktop space → its own new window');
-        await t.ask('Drag tab gr2 with the mouse OUT of the window (drop it on empty desktop space) so the browser creates a NEW window for it. Wait for quiet, then T.visualAnswer("done")');
+        await t.ask('Drag tab gr2 with the mouse OUT of the window (drop it on empty desktop space) so the browser creates a NEW window for it. Touch nothing else on the way. Wait for quiet, then T.visualAnswer("done")');
         await t.settled();
         await wait(ACTION_WAIT);
         await t.snap('after (scene window)');
@@ -234,6 +302,7 @@ export const tests = [
         t.expect('the tab left the scene window', fresh.windowId !== t.win, true);
         t.expect('arrived UNGROUPED (§16 extended to the new-window case)', fresh.groupId, TAB_GROUP_ID_NONE);
         t.expect('the source group survived', (await t.groupsInfo()).length, 1);
+        expectJournal(t, 'BEHAVIOR-TABGROUPS.md §17', {lines: tabBornLines({isDragged: true}), after: WINDOW_BORN, focus: 'winA'});
     },
 },
 
@@ -269,7 +338,7 @@ export const tests = [
         await wait(ACTION_WAIT);
 
         t.act('USER: Ctrl+Shift+N — undo close window');
-        await t.ask('Restore the window you just closed: Ctrl+Shift+N (or Menu → History → Recently Closed Windows). Wait for it to fully open, then T.visualAnswer("done")');
+        await t.ask('Restore the window you just closed: Ctrl+Shift+N (or Menu → History → Recently Closed Windows). Touch nothing else on the way. Wait for it to fully open, then T.visualAnswer("done")');
 
         const restored = await t.findWindowWith(['res1', 'resGr1', 'resGr2']);
         t.require('the closed window came back', restored !== null, 'no window with the res… tabs appeared');
@@ -294,6 +363,25 @@ export const tests = [
         t.expect('every tab id is fresh', reused, 0);
         t.expect('the group came back with the SAME live id', restoredGroups.map(group => group.id), [liveIdBefore]);
         t.expect('hidden tabs came back hidden, the rest visible', after.map(tab => `${nameFromUrl(tab.url) ?? '?'}${tab.hidden ? '(h)' : ''}`), ['res1', 'resGr1', 'resHid1(h)', 'resGr2', 'resHid2(h)']);
+
+        const lastHidden = 'tabs.onUpdated  resHid2  {hidden: true}  [restored]';
+
+        expectJournal(t, 'BEHAVIOR-TABGROUPS.md §18', {
+            lines: [
+                'tabs.onCreated  res1  index:0 group:-1  [restored]',
+                'tabs.onActivated  res1  previous:-  [restored]',
+                'windows.onCreated  winB  type:normal',
+                'tabGroups.onCreated  🟥  title:"R" color:blue collapsed:false  [winB]',
+                'tabs.onCreated  resGr1  index:1 group:🟥  [restored]',
+                'tabs.onCreated  resHid1  index:2 group:🟥  [restored]',
+                'tabs.onCreated  resGr2  index:3 group:🟥  [restored]',
+                'tabs.onCreated  resHid2  index:4 group:-1  [restored]',
+                'tabs.onUpdated  resHid1  {hidden: true}  [restored]',
+                lastHidden,
+            ],
+            after: lastHidden,
+            focus: 'restored',
+        });
     },
 },
 
@@ -323,6 +411,7 @@ export const tests = [
         t.expect('the tab left the scene window', fresh.windowId, win.id);
         t.expect('arrived UNGROUPED', fresh.groupId, TAB_GROUP_ID_NONE);
         t.expect('the source group survived', (await t.groupsInfo()).length, 1);
+        expectJournal(t, 'BEHAVIOR-TABGROUPS.md §17', {lines: tabBornLines({isDragged: false}), after: WINDOW_BORN, focus: 'winA'});
     },
 },
 

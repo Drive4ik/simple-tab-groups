@@ -10,13 +10,13 @@ sends a message with runtime.sendMessage and opens a port with runtime.connect, 
 background prints the keys of the sender, whether the id is the add-on's, the url, the tab, the
 frame and the envType, and whether the url starts with the origin of the add-on - the rule the
 add-on tells its own pages by (R31.01). A popup of the toolbar button and a sidebar are not among
-the senders: the harness has neither. The expectations are the fact of BEHAVIOR-CREATE-TABS.md 56.
+the senders: the round opens neither. The expectations are the fact of BEHAVIOR-CREATE-TABS.md 56.
 Needs the network: the web page is a real one. The own uuid is never printed.`;
 
 const OWN_ORIGIN = browser.runtime.getURL('');
 const PORT_PREFIX = 'sender: ';
 const WAYS = ['runtime.sendMessage', 'runtime.connect'];
-const KEYS = 'contextId, documentId, envType, frameId, id, origin, tab, url';
+const KEYS = 'contextId, documentId, envType, frameId, id, origin, tab, url, windowId';
 const SILENT = 'nothing arrived';
 
 const mask = text => text.replaceAll(OWN_ORIGIN, '<own page>/');

@@ -17,6 +17,8 @@ export default {
             const promptOptions = {title, value, maxlength};
             const {promise, resolve} = Promise.withResolvers();
 
+            promptOptions.setValue = value => promptOptions.value = value;
+
             promptOptions.resolve = ok => {
                 if (ok && promptOptions.value.length) {
                     resolve(promptOptions.value);

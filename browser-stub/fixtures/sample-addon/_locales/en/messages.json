@@ -1,0 +1,36 @@
+{
+    "extensionName": {
+        "message": "Sample add-on"
+    },
+    "extensionDescription": {
+        "message": "The add-on the browser stub is tested with"
+    },
+    "openSettings": {
+        "message": "Settings"
+    },
+    "openPopupTitle": {
+        "message": "Open popup"
+    },
+    "openSidebarTitle": {
+        "message": "Open sidebar"
+    },
+    "manageTitle": {
+        "message": "Manage notes"
+    },
+    "addNoteTitle": {
+        "message": "Add a note"
+    },
+    "tabMovedMessage": {
+        "message": "Tab \"$tabtitle$\" was moved to group \"$grouptitle$\".\n\nClick here to show this tab.",
+        "placeholders": {
+            "grouptitle": {
+                "content": "$1",
+                "example": "Group 2"
+            },
+            "tabtitle": {
+                "content": "$2",
+                "example": "tab title"
+            }
+        }
+    }
+}

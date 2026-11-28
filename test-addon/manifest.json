@@ -18,8 +18,11 @@
         "tabs",
         "tabGroups",
         "tabHide",
+        "notifications",
         "sessions",
+        "alarms",
         "storage",
+        "unlimitedStorage",
         "browserSettings",
         "menus",
         "cookies",
@@ -33,8 +36,34 @@
     ],
 
     "optional_permissions": [
-        "bookmarks"
+        "bookmarks",
+        "nativeMessaging"
     ],
+
+    "browser_action": {
+        "default_title": "STG behavior tests",
+        "default_area": "navbar",
+        "browser_style": false
+    },
+
+    "sidebar_action": {
+        "default_title": "STG behavior tests",
+        "default_panel": "surface.html#sidebar",
+        "browser_style": false,
+        "open_at_install": false
+    },
+
+    "options_ui": {
+        "page": "surface.html",
+        "open_in_tab": true,
+        "browser_style": false
+    },
+
+    "commands": {
+        "harness-command": {
+            "description": "A command of the harness, bound to no key"
+        }
+    },
 
     "background": {
         "type": "module",
@@ -44,7 +73,7 @@
     "content_scripts": [
         {
             "matches": ["https://example.org/*"],
-            "js": ["sender.js"],
+            "js": ["surface.js", "sender.js"],
             "match_about_blank": true,
             "all_frames": true,
             "run_at": "document_end"

@@ -1,97 +1,280 @@
 schema: spec-driven
+skillsScope: project
 
 context: |
-  Project: Simple Tab Groups (STG), a Firefox extension: `addon/` is the add-on,
-  `plugins/` the companion plugins, `host/` the native messaging host, `test-addon/`
-  the throwaway add-on that measures the browser. Read CLAUDE.md first: the rules of
-  the code, the terms and the map of the docs. Before planning read `docs/DESIGN-*.md`
-  in full: the add-on is one whole, and a change touches more of it than its name
-  says. Nothing about the browser is invented: a fact is a § of `docs/BEHAVIOR-*.md`,
-  or a test for `test-addon/` that the user runs.
+  Use the OpenSpec CLI `openspec` command, if available.
 
-  Language policy:
-  - The artifacts of an active change (proposal, design, tasks and delta specs under
-    openspec/changes/<name>/) are written in the language picked by the first rule that
-    gives an answer: the language the user writes in during the current session; the
-    language of CLAUDE.local.md; English.
-  - Main specs in openspec/specs/ and archived changes in openspec/changes/archive/
-    are always in English.
-  - Requirement names (### Requirement:) and scenario names (#### Scenario:) are
-    always in English in every file and must match the main specs exactly.
-  - Structural headings, WHEN/THEN/AND and SHALL/MUST stay in English. Identifiers
-    (option keys, storage keys, message actions, permissions, paths, urls) are never
-    translated.
+  This context is the user's standing instruction for every OpenSpec skill. A new
+  session continues the same work: the artifacts of the change are its memory. The
+  context adds to the steps of a skill; it replaces them only where it says so: the
+  propose of a change that exists, and the archive.
 
-  Links: in the artifacts of an active change every file named is a markdown link
-  from the root of the repository with a leading slash,
-  `[tab-groups.mixin.js](/addon/src/js/mixins/tab-groups.mixin.js)`, and every
-  function or method named is a link to its line, read from the file at the time of
-  writing, `[clickOnTab](/addon/src/popup/Popup.vue#L339)`. The line is a snapshot: it
-  is not updated when later edits move the code. Main specs and archived changes keep
-  the links to files and drop the line anchors: a function stays a link to its file.
+  These rules are `context` and `rules` of `openspec/config.yaml`. A skill may hand
+  you only a part of them: read that file in full before the first edit of an
+  artifact.
 
-  Specs describe the observable behavior of the add-on: what the user sees in the
-  popup, the sidebar, the manager, the options page, the tab strip and the button of
-  the add-on; the notifications; what the add-on keeps in its storage, its backups and
-  the cloud; the messages to the plugins and to other extensions; what happens when the
-  browser refuses; and what a module promises to the modules and add-ons that call it:
-  what it takes, what it guarantees, what it refuses. How it is done inside, the
-  queues, the `params` keys, the handlers, the shape of the data in memory, belongs to
-  design.md, never to a spec. Capabilities are flat kebab-case directories under
-  openspec/specs/, named by an area of the add-on as the user knows it (groups,
-  sub-groups, cloud-sync, backups, ...), never by a module. A capability with no main
-  spec yet gets only the requirements the change adds or changes: the spec grows
-  change by change.
+  What the conventions of a change are for. A change that is still being worked on —
+  a folder of `openspec/changes/` outside `archive/` — is read, marked and reviewed
+  by the user, and three things exist there for the user's convenience alone:
+  - the language: the proposal, the design and the tasks are written in the user's
+    language, so that the user reads them with ease (the specs stay in English);
+  - `📌`: the mark of the user's comment, so that the user can mark and comment on
+    any place of any artifact;
+  - `🔒`: the mark of a part of a delta spec the change leaves unchanged, so that the
+    user sees at one glance what the change does change.
+  The rules below about the three apply to a change for as long as it lies there, and
+  to nothing else: a main spec and an archived change are in English and carry no
+  mark, but for the `🔒` lines an archived delta keeps. They are conveniences, not
+  conditions of correctness: a slip in them that does not get in the user's way is
+  put right in passing when the artifact is next edited, and is never reported as a
+  finding.
 
-  Chat replies about the artifacts: when the user edited an artifact or dictated a
-  change, do not retell their edit and do not describe at length the documentation
-  edits that follow from it. One line per artifact: what is new in it. The artifacts
-  carry the detail; a long recap in the chat only slows the user's reading of them.
-  This is about the chat, not about the artifacts.
+  At the start of a skill read every artifact of the change. Then, and again after
+  every message of the user, before anything else:
+  - find the user's comments: `rg -n "📌" openspec/changes/<change>`
+  - read the `## Findings` section of the proposal
 
-  All or nothing: the artifacts of a change are one whole. An edit of one artifact - a
-  decision, a requirement, a scenario, a task, a finding - is carried in the same pass into
-  every other artifact it touches: the proposal, the design, the delta specs and the tasks.
-  No artifact is left saying the old thing next to one that says the new.
+  Deal with what is waiting there, as "Findings and the user's comments" says, then
+  do what the skill and the user asked.
 
-  Names, not words: in the chat and in the artifacts a thing is called by its name in
-  the code - the function, the event, the key, the module (`Storage.on`,
-  `createEmitter`, `changed.<key>`) - never by a word that stands for it ("hub",
-  "emitter", "batch"). A word that is not in the code hides what it stands for and
-  has to be decoded by the reader; a name from the code is found by search.
+  A change that already exists is not rewritten by `openspec-propose`, and the
+  question of the skill — continue it or create a new one — is not asked: reread all
+  of it, propose the revisions in the chat, and write nothing until the user agrees.
+  Then make the revisions by the steps of the `openspec-update-change` skill.
+
+  The artifacts of a change are one whole: after an edit no artifact says the old
+  thing next to one that says the new. Show all the revisions one edit brings into
+  several artifacts first, and write none before the user has answered; the tick of a
+  finding is such an answer. When the user declines one, do not write those that would
+  contradict the artifact left as it is; write the rest, and say what stays incomplete.
+
+  When what the user asks, in the chat or in a 📌 comment, goes against a rule of
+  `openspec/config.yaml`:
+  - say so once, and advise what the rule says
+  - where a command can check it, show what the command answers, not the rule alone
+  - when the user insists, do it, write a finding about it, and say so when the
+    check of the change no longer passes
+
+  Language:
+  - Specs — delta, main and archived — are always in English.
+  - Until the archive the proposal, the design and the tasks are in the user's
+    language: the one the artifact is already written in; for a new change, the one
+    the user writes in during the session; failing that, English. At the archive
+    they are translated into English.
+  - Names of requirements and scenarios, identifiers (routes, keys, class names,
+    error codes) and sample values are never translated. A sample value is one
+    whose language matters, and it is always in backticks: `приклад.укр`.
+    Everything else in backticks is English from the start: `{time}`, not `{время}`.
+  - A heading the template of an artifact gives (`# Proposal`, `## Why`,
+    `## What Changes`, `## Capabilities`, …) stays in English in every artifact:
+    `openspec show` finds the sections of a proposal by them. So does `## Findings`.
+  - `Decision:`, `(recommended)` and `The user's check:` are named here in English
+    only: each is written in the language of its artifact, like the rest of its
+    text.
+
+  Links:
+  - A file of the project is always a markdown link from the root of the repository
+    with a leading slash, `[name.ext](/path/to/name.ext)`, in every artifact — a file
+    the change is yet to create too.
+  - A file that is not in the repository — one git ignores, one the running system
+    writes, one of another repository — is its path in backticks.
+  - In the proposal, the design and the tasks a function or a method is a link to its
+    line, `[name](/path/to/name.ext#L42)`, read from the file at the time of writing.
+    The line is a snapshot: the link is never updated or stripped afterwards, at the
+    archive either. A function the change is yet to write has no link: its name in
+    backticks, next to the link to its file.
+  - Another artifact of the same change is named, not linked (`design.md`,
+    "Decisions"): its folder moves at the archive.
+  - A spec links files only, without a line anchor.
+
+  `(manual)` marks whatever the user has to do themselves: the name of a scenario only
+  a person can check ends with it, and a task or a step the user performs carries it.
+  The line "The user's check" of a task group needs no mark.
+
+  Documentation is understood without the code: it says what happens, in which order
+  and why. Naming a class or a method explains nothing by itself.
+
+  Delta specs. A requirement the main spec already has is changed under MODIFIED, as
+  a whole block with every scenario of the main spec: `openspec validate` and
+  `openspec archive` refuse a block that drops one. The block is copied by hand, so
+  check the copy when you have written it. The check prints the diffs without the
+  proposal:
+  `openspec show <change> --type change --diff | sed -n '/^Specifications Changed/,$p; /^No delta specs/p'`
+  For a MODIFIED block it shows only the lines you meant to change and the `🔒` lines.
+  An empty output means the output of the command has changed: run it without `sed`.
+  A skill that reads a delta with a MODIFIED block runs the check first. A change it
+  shows under a `🔒` means the copy no longer matches the main spec: the main spec
+  changed since, or the part was edited by hand. That is not a slip of the mark:
+  write a finding, and do not sync or archive until the user decides it.
+  A sync or an archive is done as usual and leaves the `🔒` lines of the delta as
+  they are: after a sync a part without the line is still a part the change changes.
+  Right after it the main specs are cleared of the lines, by this command and not by
+  hand:
+  `rg -l0 "🔒" openspec/specs | xargs -0 -r sed -b -i '/^🔒\s*$/d'`
+  Then `rg -n "🔒" openspec/specs` prints nothing. A `🔒` line met in a main spec at
+  any other time is removed the same way.
+
+  The `🔒` lines (`rules.specs`) are for the user's eyes; the user knows them. No
+  message and no artifact of any skill mentions them, not even as the "why" of a
+  revision. Instead, where the chat speaks of a MODIFIED block, one line per
+  requirement names its parts without `🔒`:
+  `<requirement>: description and 2 scenarios changed`.
+
+  Findings and the user's comments:
+  - Findings live in the `## Findings` section of the proposal. A finding is a
+    checkbox with one action. When there are several ways, each way is a nested
+    checkbox under it, and the one you advise opens with `(recommended)`, in the
+    language of the proposal.
+  - A finding is worth the user's attention and is understood on its own, without
+    the chat and without the other findings: no noise. Several thoughts in it are a
+    list, not one sentence strung on semicolons.
+  - The user ticks what they agree to, and writes comments anywhere in the
+    artifacts, marked 📌: an edit of the text, a question, a request to look
+    something up. The user may also answer a finding in the chat, with no tick and
+    no mark, in a new session too: recognise the finding the words are about, and
+    tick what was chosen yourself.
+  - A ticked box with no decision under it, and a 📌 comment, are waiting for you;
+    where they differ, the comment wins:
+    - a question or a request is answered in the chat
+    - a change to the artifacts is made by the steps of the
+      `openspec-update-change` skill, in every artifact it touches
+  - A tick is the user's agreement to the revisions its finding needs: write them
+    without asking again. So is the tick you put after the user's answer in the chat.
+  - A 📌 comment that is dealt with always loses its mark, inside a finding too: a
+    mark left behind sends the next session to do the work again. Remove its text
+    too when it was addressed to you; keep it when it is the user's edit of the
+    artifact. A question is dealt with once it is answered in the chat. A comment
+    that was talked over and declined is removed the same way, and nothing else
+    changes. Removing a comment needs no confirmation of the user.
+  - When a finding is carried out, tick it and the way that was chosen, put ✅ after
+    the checkbox of the finding, `- [x] ✅ …`, and write one nested item
+    `- Decision: …` under the box the decision is about, the finding or the way:
+    what was done.
+  - A finding declined in the chat keeps its empty checkbox and gets its
+    `Decision:` — that nothing is done, and why.
+  - One box has one `Decision:` item: a later decision replaces it.
+  - A finding the user did not react to stays as it is, with no tick and no
+    decision. It does not stop the archive: only the finding of "Delta specs" does.
+  - Tell the user about a finding once, when you add it. Later name it only when
+    the talk comes to what it is about and it has no decision yet.
+  - What you notice and do not decide on your own is a new finding at the end of
+    the section; `openspec-verify-change` writes nothing and reports it instead.
+  - The text of a finding is kept true: clarify or extend it when a later decision
+    changes what it says, but do not turn it into another finding.
+
+  Archiving. The command `openspec archive` merges the delta specs into the main
+  specs by fixed rules, so it is used instead of the hand merge the skill describes.
+  The steps, in this order; every one is required:
+  1. When `openspec list` shows incomplete tasks, ask the user first: archive with
+     them left open, or finish them. A missing `design.md` is not asked about: the
+     change did not need one.
+  2. Translate into English whatever in the change is in another language: the
+     proposal, the design, the tasks with the names of their groups, the findings and
+     their decisions. The translation is faithful: the meaning and every detail stay
+     as close as English allows, and nothing is added, dropped or improved. It
+     changes the wording only: the structure of the
+     file, checkboxes and their state, the addresses of links, code and names stay as
+     they are. A word of that language inside code is translated too: a placeholder
+     such as `<дата>`, an abbreviation such as `пн.` (`<date>`, `Mon.`).
+  3. No other language is left in the change, sample values aside. For Cyrillic:
+     `rg -nP "\p{Cyrillic}" openspec/changes/<change>` prints sample values only
+     (without `rg`, `grep -rnP` with the same arguments).
+  4. Check before the command, and read the whole output:
+     - `openspec validate <change> --type change --strict` prints one line,
+       `Change '<change>' is valid`. Anything else is a defect of the delta: an
+       error, a warning, or an info line — it comes after that line, with exit
+       code 0, and says that the archive will refuse.
+     - The check of "Delta specs", run here whatever the delta holds, shows what the
+       command will change in the main specs: what the change means and the `🔒`
+       lines, nothing else.
+     - A change without delta specs (`skip_specs: true` in its `.openspec.yaml`)
+       is the one exception, and both of its lines are expected: the first
+       command prints a second line, `[INFO] file: skip_specs is set in
+       .openspec.yaml: …`, and the check prints one line, `No delta specs to diff
+       for change "<change>".` The archive of such a change changes no main spec.
+  5. `openspec archive <change> -y` merges the delta specs into the main specs and
+     moves the change. This is the user's answer to the question of the skill about
+     syncing: sync, with this command. When it refuses, it changes nothing and
+     prints why.
+  6. Clear the main specs of the `🔒` lines, as "Delta specs" says. The report of
+     step 8 leaves this step out.
+  7. `openspec validate --specs --strict` passes every spec and reports no error,
+     warning or info; when it reports one, show the user what it printed.
+  8. Tell the user what was archived, what you changed in a delta, and which findings
+     have no decision.
+
+  A defect is fixed in the delta of the change, as "Delta specs" says, and the steps
+  are repeated from 3. When the artifacts of the change do not say what the fix is,
+  ask the user. Merge by hand and move the folder, as the skill describes, only when the
+  command cannot run or still refuses a delta with no defect; tell the user what it
+  printed.
 
 rules:
   proposal:
-    - State what is out of scope.
-    - "Say what the user will see: in the popup, in the tab strip, in the groups, on the button of the add-on, in the notifications. For a change under the hood say so, and name what must stay as it is."
-    - "End with a `## Findings` section: what you noticed along the way and did not decide on your own, each a checkbox `- [ ]` with a question or a proposal: a doubt about the intent of a piece of code, a defect or a duplication outside the request. The user ticks what joins this change; a ticked item is folded into What Changes, the specs and the tasks, an unticked one is not done in this change."
+    - "End with a `## Findings` section, as the project context describes it: what
+      you noticed along the way and did not decide on your own."
+    - "Right under the heading `## Findings` goes this comment: `<!-- For the
+      assistant: before any work on this change, read openspec/config.yaml in full:
+      its context and its rules are the user's rules. -->`."
   specs:
-    - One behavior per requirement; edge cases and failures are scenarios of it.
-    - "Every scenario is a test case: write it so a test can be named after it and assert its THEN."
-    - WHEN is an action of the user, of another extension or of a caller of the module, or an event of the browser; THEN is what the add-on or the module does and what the user or the caller sees. A scenario asserts nothing about the browser itself.
-    - "A WHEN names every condition the outcome depends on, not only the action: where the user is (the page, the section), how things got into their state (how a tab was selected, whether a group is loaded), which option is on. Two scenarios with the same WHEN cannot end in different THENs. Several actions in one WHEN are a nested list under it, one action per line."
-    - "A term that needs more than a few words is defined once, in a table under `### Terms` inside `## Purpose`, and used as is after that; a short qualifier (\"with Ctrl\") is written inline every time. A new term for an existing capability is defined in the text of the requirement that introduces it and moved into the table of the main spec at sync."
-    - "When syncing delta specs into openspec/specs/: write the merged result in English, translating any prose that is not; keep the links to files and drop the line anchors (#L…); merge new terms into the `### Terms` table of the main spec."
+    - "`## Purpose` states no rule and may end with a `### Terms` table. A term that
+      needs more than a few words is defined there once, in its capability; other
+      specs refer to it (\"as in the spec `<name>`\"). A delta cannot change the
+      Purpose or the Terms of a capability that exists: a term a change adds to one
+      is defined in the description of the requirement that introduces it."
+    - A rule is stated once, in the requirement that owns it; another requirement
+      names it and does not repeat it.
+    - "A catalog — a closed list of entries with their values — is a table inside a
+      scenario of its requirement; a row keeps its key for ever."
+    - "Every input a requirement reads has a scenario for its malformed form:
+      malformed input never breaks the system."
+    - "The description of a requirement — the text between its header and its first
+      scenario — is at most 500 characters, under ADDED and MODIFIED alike. The
+      count is of the raw markdown, the addresses of links included: link a file in
+      a scenario rather than in the description. When an edit would take a MODIFIED
+      description over the limit, the behaviour it adds is an ADDED requirement."
+    - "A delta is complete when the only line `openspec validate <change> --type
+      change --strict` prints is `Change '<change>' is valid`: no error, warning or
+      info with it."
+    - "In a MODIFIED block, a part the change leaves unchanged — the requirement
+      (header and description) or a scenario — has the line `🔒` right under its
+      header, and keeps it through a sync and into the archive. A main spec never
+      keeps one: after a sync or an archive it is removed there, as \"Delta specs\"
+      in the project context says."
   design:
-    - "One thought is one sentence. Several thoughts are a list, one item per line, never one sentence joined by semicolons."
-    - Name the modules (addon/src/js/*.js, addon/src/background.js), the queues, the `params` keys and the events the change touches, and the sections of docs/DESIGN-*.md that change with it.
-    - A decision that rests on a behavior of the browser cites its § in docs/BEHAVIOR-*.md. An unmeasured behavior is not assumed; it goes under Open Questions, the first task is the test that measures it (test-addon/, docs/BEHAVIOR-NOTATION.md), and the design is revised once the fact is in.
-    - A change of the data format names the version it belongs to and its migration entry (CLAUDE.md, "Which version is being worked on").
+    - "Design the whole, not the piece: before the first artifact, read the code
+      around the change and work out how the new behaviour fits into what is
+      there — one thing done in one place, a new variant added as data. Where the
+      existing code cannot take it so, propose to rework that code first, and say
+      what it becomes."
+    - Name the classes, their directories and their responsibilities, so that a
+      later change adds files and never renames or restructures them.
+    - Where behaviour is copied from existing code, name the exact place it is
+      copied from.
   tasks:
-    - "A task group (one `##` heading of tasks.md) is one sitting of the implementing assistant: its tasks are done, the user checks them in the browser, then the next group starts."
-    - "Each task says how it is verified; a group ends with what the user checks in the browser: the action and what should be visible."
-    - A task that changes a mechanism updates its docs/DESIGN-*.md in the same task. A task that measures the browser writes the test, the user runs it, and the fact goes into docs/BEHAVIOR-*.md with its expectation in the test.
+    - "A task group (one `##` heading) ends with a plain bullet, not a checkbox,
+      that opens with `The user's check:`, in the language of the tasks — the command
+      to run or the request to send, and what it should answer."
     - A task adds; it never renames or moves what an earlier task delivered.
 
 operations:
   apply:
     guidance:
-      - The artifacts of the change are the plan; a task of it needs no separate plan.
-      - Work one task group (a `##` heading of tasks.md) at a time and stop after it for the user's check in the browser.
-      - Never run a git command that changes state, the build (npm run build, watch, build-zip) or ESLint; the user runs them.
+      - The artifacts of the change are the plan; a task of it needs no separate
+        plan.
+      - Read the main spec of every capability the delta specs touch, its Purpose
+        and Terms included.
+      - Before the first task, deal with the 📌 comments and the ticked findings, as
+        the project context says. Go on to the tasks when nothing is left to ask.
+      - "Go through the tasks and the groups without stopping, until one of two
+        things: a blocker, or a finding that may change the tasks or groups still
+        ahead in a substantial way — so that nothing has to be done twice. Write
+        such a finding into the proposal, stop and tell the user, then follow what
+        the user answers. Substantial means that the architecture has to be redone,
+        or that more than one file has to be; tests do not count. A couple of lines
+        or one function in several files is no reason to stop: it is a reason for a
+        finding, and the work goes on."
   archive:
     guidance:
-      - Before syncing specs and moving the change, translate every artifact of the change that is not in English into English, whatever its language.
-      - In the archived change keep the links to files and drop the line anchors (#L…) from every link.
-      - "Before archiving, remove every link to TODO.md and BUGS.md and every mention of an entry of theirs (`entry 18`, `№ 51`): the entries there do not live long, so there is nothing to point at. Where the entry mattered, a few words about the task it described may stay in place of the link."
-      - 'After archiving, check that no Cyrillic remains in openspec/specs/ or in the archived change folder: `rg -nP "\p{Cyrillic}" openspec/specs openspec/changes/archive` must print nothing. Without `rg`, run `grep -rnP "\p{Cyrillic}" openspec/specs openspec/changes/archive` or another search tool, and name in the archive summary which tool ran the check.'
+      - "Archive by the steps of \"Archiving\" in the project context, in their
+        order: they are the user's instruction, not advice."

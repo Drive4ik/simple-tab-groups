@@ -1,0 +1,15 @@
+{
+    "manifest_version": 2,
+    "name": "Empty locales",
+    "version": "1.0",
+    "browser_specific_settings": {
+        "gecko": {
+            "id": "empty-locales-addon@browser-stub"
+        }
+    },
+    "background": {
+        "scripts": [
+            "background.js"
+        ]
+    }
+}

@@ -1,5 +1,6 @@
 import './startup.js'; // the first imports on purpose: their probes are the first thing a start of the background does
 import * as Reload from './reload.js';
+import './permissions.js'; // watches the grants from the start of the background on
 import {ROUNDS, RUN_KEY, LOGS_KEY, BATCH_GAP} from './constants.js';
 import {wait, RestartRequested} from './test.js';
 import {TabsTest, closeHarnessWindows, nameFromUrl} from './tabs.js';

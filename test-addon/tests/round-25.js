@@ -1,7 +1,7 @@
 import {STORAGE_PAGE_URL} from '../constants.js';
 import {until} from '../test.js';
 import {openedWindows, sceneUrl} from '../tabs.js';
-import {StorageTest, KEY, shape} from '../storage.js';
+import {StorageTest, KEY, deliveredLine, shape} from '../storage.js';
 
 export const note = `Round 25 — storage.onChanged: what the change object carries when a key of storage.local is
 written for the FIRST time (no previous value), written again with the same value, changed, and
@@ -21,7 +21,10 @@ storage.local.get reads at the end: two writes of the background, two writes of 
 the background and one of the page right after it (R25.08). The page lines of the log stand in the
 order their reports reached the background, with the clock of the page; the order inside the page is
 the one the checks print. The expectations of R25.06–R25.08 are the facts of BEHAVIOR-STORAGE.md §4–§6,
-the facts behind a settings module that mirrors the storage by its events.`;
+the facts behind a settings module that mirrors the storage by its events. Then the sequence of R25.01
+and of R25.05 for the two other areas, each with storage.onChanged and the onChanged of the area itself:
+storage.session (R25.09) and storage.sync (R25.10); an event that carries no key at all is printed as
+"no keys". Their expectations are the facts of BEHAVIOR-STORAGE.md §7 and §8.`;
 
 const PAGE = 'page';
 const SPECS = ['storage.onChanged', 'storage.local.onChanged'];
@@ -29,9 +32,15 @@ const WRITES = [['the first write', 'first'], ['a changed value', 'second'], ['t
 
 const shown = value => `${typeof value} ${JSON.stringify(value)}`;
 
+// the two listeners of a storage area: the common one and the area's own
+const specsOf = area => ['storage.onChanged', `storage.${area}.onChanged`];
+
+// one delivery of each of the two listeners of an area; storage.onChanged names the area, the area's own listener names none
+const deliveries = (area, change = {}) => specsOf(area).map(spec => deliveredLine({spec, area: spec === 'storage.onChanged' ? area : null, ...change}));
+
 // the same change object from both listeners (BEHAVIOR-STORAGE.md §3)
-function both(keys, oldValue, newValue) {
-    return SPECS.map(spec => `${spec}: keys:[${keys.join(', ')}] oldValue: ${oldValue} newValue: ${newValue}`);
+function both(keys, oldValue, newValue, area = 'local') {
+    return deliveries(area, {keys, oldValue, newValue});
 }
 
 // the storage page in a window of its own: its reports come by runtime.sendMessage - the events of
@@ -84,7 +93,7 @@ class StoragePageTest extends StorageTest {
 
     // what the page delivered for the last action, in the shape of delivered()
     pageDelivered() {
-        return this.page.seen.map(({event, keys, oldValue, newValue}) => `${event}: keys:[${keys.join(', ')}] oldValue: ${oldValue} newValue: ${newValue}`);
+        return this.page.seen.map(({event, areaName, keys, oldValue, newValue}) => deliveredLine({spec: event, area: areaName, keys, oldValue, newValue}));
     }
 
     // an action of the page; what comes back is what the page answered. Not `ask`: that is the 👁️ question of Test
@@ -117,8 +126,8 @@ class StoragePageTest extends StorageTest {
 
 export const testClass = StoragePageTest;
 
-async function requireAbsent(t) {
-    t.require('the key is absent before the test', !Object.hasOwn(await browser.storage.local.get(KEY), KEY), 'a previous run left it behind');
+async function requireAbsent(t, area = 'local') {
+    t.require('the key is absent before the test', !Object.hasOwn(await browser.storage[area].get(KEY), KEY), 'a previous run left it behind');
 }
 
 // the order of the events of the key and of the resolves of the writes in the background, the way the page keeps its own
@@ -151,25 +160,69 @@ async function backgroundSet(t, order, value) {
 const events = value => [`storage.onChanged newValue: ${shown(value)}`, `storage.local.onChanged newValue: ${shown(value)}`];
 const resolved = value => `set ${JSON.stringify(value)} resolved`;
 
-async function sequence(t, first, second) {
-    await requireAbsent(t);
+// the facts of an area, one per step of the sequence, and the two things storage.sync does its own way:
+// whether a removal of an absent key delivers an event with no keys, and whether the first write
+// carries oldValue, present as undefined (BEHAVIOR-STORAGE.md §1, §2, §7, §8)
+const FACTS = {
+    local: {
+        absentFires: false,
+        firstOldValue: true,
+        absent: 'a removal of an absent key fires nothing (BEHAVIOR-STORAGE.md §1)',
+        first: 'the first write carries oldValue present as undefined (§1)',
+        same: 'the same value again still fires, with equal oldValue and newValue (§2)',
+        changed: 'a changed value carries both (§1)',
+        removed: 'a removal carries no newValue at all (§1)',
+    },
+    session: {
+        absentFires: false,
+        firstOldValue: true,
+        absent: 'storage.session: a removal of an absent key fires nothing (BEHAVIOR-STORAGE.md §7)',
+        first: 'storage.session: the first write carries oldValue present as undefined (§7)',
+        same: 'storage.session: the same value again still fires, with equal oldValue and newValue (§7)',
+        changed: 'storage.session: a changed value carries both (§7)',
+        removed: 'storage.session: a removal carries no newValue at all (§7)',
+    },
+    sync: {
+        absentFires: true,
+        firstOldValue: false,
+        absent: 'storage.sync: a removal of an absent key fires an event with no keys (BEHAVIOR-STORAGE.md §8)',
+        first: 'storage.sync: the first write carries no oldValue at all (§8)',
+        same: 'storage.sync: the same value again still fires, with equal oldValue and newValue (§8)',
+        changed: 'storage.sync: a changed value carries both (§8)',
+        removed: 'storage.sync: a removal carries no newValue at all (§8)',
+    },
+};
 
-    t.watch(SPECS);
+async function sequence(t, first, second, area = 'local') {
+    const storage = browser.storage[area];
+    const specs = specsOf(area);
+    const facts = FACTS[area];
 
-    await t.step(`storage.local.remove(${KEY}) while the key is absent`, () => browser.storage.local.remove(KEY));
-    t.expect('a removal of an absent key fires nothing (BEHAVIOR-STORAGE.md §1)', t.delivered(), []);
+    await requireAbsent(t, area);
 
-    await t.step(`storage.local.set({${KEY}: ${JSON.stringify(first)}}) - the first write`, () => browser.storage.local.set({[KEY]: first}));
-    t.expect('the first write carries oldValue present as undefined (§1)', t.delivered(), both(['oldValue', 'newValue'], 'undefined undefined', shown(first)));
+    t.watch(specs);
 
-    await t.step(`storage.local.set({${KEY}: ${JSON.stringify(first)}}) - the same value again, a fresh copy`, () => browser.storage.local.set({[KEY]: structuredClone(first)}));
-    t.expect('the same value again still fires, with equal oldValue and newValue (§2)', t.delivered(), both(['oldValue', 'newValue'], shown(first), shown(first)));
+    await t.step(`storage.${area}.remove(${KEY}) while the key is absent`, () => storage.remove(KEY));
+    t.expect(facts.absent, t.delivered(), facts.absentFires ? deliveries(area) : []);
 
-    await t.step(`storage.local.set({${KEY}: ${JSON.stringify(second)}}) - a changed value`, () => browser.storage.local.set({[KEY]: second}));
-    t.expect('a changed value carries both (§1)', t.delivered(), both(['oldValue', 'newValue'], shown(first), shown(second)));
+    await t.step(`storage.${area}.set({${KEY}: ${JSON.stringify(first)}}) - the first write`, () => storage.set({[KEY]: first}));
+    t.expect(facts.first, t.delivered(), facts.firstOldValue ? both(['oldValue', 'newValue'], 'undefined undefined', shown(first), area) : both(['newValue'], 'absent', shown(first), area));
 
-    await t.step(`storage.local.remove(${KEY})`, () => browser.storage.local.remove(KEY));
-    t.expect('a removal carries no newValue at all (§1)', t.delivered(), both(['oldValue'], shown(second), 'absent'));
+    await t.step(`storage.${area}.set({${KEY}: ${JSON.stringify(first)}}) - the same value again, a fresh copy`, () => storage.set({[KEY]: structuredClone(first)}));
+    t.expect(facts.same, t.delivered(), both(['oldValue', 'newValue'], shown(first), shown(first), area));
+
+    await t.step(`storage.${area}.set({${KEY}: ${JSON.stringify(second)}}) - a changed value`, () => storage.set({[KEY]: second}));
+    t.expect(facts.changed, t.delivered(), both(['oldValue', 'newValue'], shown(first), shown(second), area));
+
+    await t.step(`storage.${area}.remove(${KEY})`, () => storage.remove(KEY));
+    t.expect(facts.removed, t.delivered(), both(['oldValue'], shown(second), 'absent', area));
+}
+
+// a boolean and an object, the two ends of R25.01-R25.05, for an area other than storage.local
+async function areaSequences(t, area) {
+    await sequence(t, true, false, area);
+    t.stopWatching();
+    await sequence(t, {a: 1}, {a: 2}, area);
 }
 
 export const tests = [
@@ -305,6 +358,18 @@ export const tests = [
             last: 'page',
         });
     },
+},
+
+{
+    id: 'R25.09',
+    title: 'storage.session: a boolean key and an object key - first write, the same value again, a change, removal, as storage.onChanged and storage.session.onChanged report them',
+    run: t => areaSequences(t, 'session'),
+},
+
+{
+    id: 'R25.10',
+    title: 'storage.sync: a boolean key and an object key - first write, the same value again, a change, removal, as storage.onChanged and storage.sync.onChanged report them',
+    run: t => areaSequences(t, 'sync'),
 },
 
 ];

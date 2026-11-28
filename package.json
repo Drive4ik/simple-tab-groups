@@ -6,7 +6,7 @@
     "type": "module",
     "scripts": {
         "lint": "eslint",
-        "test": "node --test \"addon/test/*.test.js\""
+        "test": "node --test \"addon/test/*.test.js\" \"browser-stub/*.test.js\""
     },
     "dependencies": {
         "eslint": "^10.13.0",

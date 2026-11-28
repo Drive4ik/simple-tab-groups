@@ -2,7 +2,7 @@ import {TabsTest} from './tabs.js';
 
 export const OPENER_KEYS = ['openerTabId'];
 
-// the domain class of the opener rounds (round-14, round-16, round-18): every cell prints the opener as a
+// the domain class of the opener rounds (round-14, round-16, round-18, round-44): every cell prints the opener as a
 // suffix right after the name - c1→p means c1.openerTabId points at p, no arrow - no opener
 export class OpenerTest extends TabsTest {
     suffix(tab) {

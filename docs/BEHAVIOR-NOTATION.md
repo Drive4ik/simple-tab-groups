@@ -150,10 +150,16 @@ with the permissions its manifest lists (`tabs`, `tabGroups`, `tabHide`, `sessio
 `management`, which reads the add-ons of a profile prepared for a test about them, `downloads`,
 which writes the files of the downloads round into a folder of its own and removes them again,
 `proxy`, which lets the round about several listeners of one event route its own requests,
+`notifications`, `alarms` and `unlimitedStorage`, which STG has and the round about the names of
+`browser.*` has to see as STG does (`browserSettings` it cannot: STG asks for it at run time, the
+harness needs it from the start to set a browser setting),
 the `<all_urls>` host permission, which covers the `example.com` page an injected script asks for
 the microphone on and lets a `webRequest` listener see every main-frame load, and the optional
-`bookmarks` permission, granted by hand where a test asks for it). The manifest also declares a
-content script for `https://example.org/*`, the page the round about message senders opens. A
+`bookmarks` and `nativeMessaging` permissions, granted by hand where a test asks for it). The
+manifest also declares content scripts for `https://example.org/*`, the page the rounds about
+message senders and about the names of `browser.*` open, and the keys of STG that bring namespaces
+and pages of their own: `browser_action`, without a popup, `sidebar_action`, `options_ui` and
+`commands`. A
 test about the start of the browser is the exception to the temporary load: it needs the add-on
 installed in the profile, a temporary one is gone at the restart. Progress goes to
 `console.debug`; the report itself opens in a tab at the end of the run.
@@ -213,7 +219,7 @@ reload of the addon: the quit and the reload take the addon down too, but the ev
 its `localStorage`, which both keep, and is read back after the restart; a harness installed in
 the profile starts with the browser and records its own first moments the same way, and a probe
 armed before a reload records the first moments of the background that starts after it. So those
-facts come from the regular harness with the usual `R` markers (BEHAVIOR-LIFECYCLE.md §8, §9,
+facts come from the regular harness with the usual `R` markers (BEHAVIOR-LIFECYCLE.md §8–§10,
 BEHAVIOR-CREATE-TABS.md §55).
 
 Their document keeps the same rules as the rest (§5), with these deviations:

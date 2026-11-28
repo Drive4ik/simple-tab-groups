@@ -10,6 +10,10 @@ export const nameFromUrl = url => {
     }
 };
 
+// a windows.onFocusChanged line of sequence(): in a test of a gesture the user goes from the console to the window of the
+// gesture and back, and every such trip is such a line
+export const isFocusChange = line => line.startsWith('windows.onFocusChanged');
+
 export const openedWindows = new Set();
 
 const WATCHED = [
