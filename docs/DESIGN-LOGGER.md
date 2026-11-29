@@ -59,7 +59,7 @@ creates too. The first writer decides the level: an `error` line with an unmarke
 no error object at all, goes into the saved errors; a `warn` or `error` line with a marked error
 goes into the file only. A failed `assert` stands between `warn` and `error`: it is written in
 any mode and the viewer paints it as an error, so a file the user sends shows it, but it stops
-nothing and is never saved. Which level a place writes is the rule "Log levels" of `CLAUDE.md`.
+nothing and is never saved. Which level a place writes is §7.
 
 The saved errors are `Errors`: the last 50 (`MAX_ERRORS`) in the `localStorage` of the add-on
 under the `Logger` prefix. When the storage refuses by its quota, the oldest records give way one
@@ -197,3 +197,39 @@ and a page keeps it as it was at its load. The titles of the group items in the 
 button of every window carry the debug prefix, so the background rebuilds the items
 (`MenusMain.groupsUpdated`) and redraws the buttons (`Browser.actionAllGroups`); a page of the
 groups updates its `debugMode`, and its titles are drawn anew with it.
+
+## 7. Which level a place writes
+
+The `error` level has a side effect: the record goes into the saved errors, the ones the user sends
+in the debug file (§3). So it is only for what must be there.
+
+- `error` — a defect of the add-on (an argument check, an impossible state) and a refusal of the
+  browser or of the host the code did not expect. What is thrown is written as `error`.
+- `warn` — an expected refusal: the rules of the add-on, the user's choice, data newer than the
+  add-on, a refusal of the browser the code retries or works around. A `warn` ends the matter: the
+  code goes on without the error and never throws what it wrote as `warn`.
+- An error object is passed as it is, never as its text: the stack travels with it.
+- One cause is one record of `warn` or `error`, where it happened. A catcher above writes the same
+  error object again only into the file (§3), and a caller that wants a trace of its own writes an
+  ordinary line.
+
+Two kinds of places keep `error` whatever the cause:
+
+- A refusal that is thrown. The throw and the record are one line, the code stays readable, and the
+  record keeps who asked, in case the caller is needed later or is harmful.
+- A rejection the code swallows (`catchSilent`). It is a safety net, and the file must show where
+  the net catches most often, so that the logic is rebuilt to avoid that place before it bursts.
+
+## 8. User data in a record
+
+User data — a title, an address, an icon, a file name, a catch rule — never goes into a record as a
+bare argument or glued into a sentence:
+
+- A title and its kin go inside an object under their own key: `title`, `proposalTitle`,
+  `linkText`, `selectionText`, `favIconUrl`, `thumbnail`, `filename`, `catchTabRules`.
+- An address goes as a whole value.
+- An id or a flag goes instead of the data where it is enough: `{tabId}`, `{hasProposalTitle}`.
+
+The debug page anonymizes the file by those keys and by the shape of a whole address
+(`normalizeAndClear`, §5). A title under another key or inside a sentence, and an address inside a
+sentence, reach the developer as they are.

@@ -1,7 +1,8 @@
 # Messages — whom the background trusts
 
 Who may ask the background to run a module by name, what the content script is allowed to send,
-and how a page talks to the background through its port. The code is `addon/src/background.js`
+how a page talks to the background through its port, and how the events of the modules are named
+(§6). The code is `addon/src/background.js`
 (`isStgSender`), `addon/src/js/messages.js` and `addon/src/web/content-script.js`; the browser
 facts are `BEHAVIOR-CREATE-TABS.md` §56 and §63.
 
@@ -92,3 +93,19 @@ notification where the module had something to tell the user) gets the text
 `ok` is false, so the string is what the user sees. A failed assert at the end marks a branch
 that broke the shape. A module called by name (`INTERNAL_MODULES`, §1) answers differently: with
 the value of the method, and its error rejects the promise of the sender.
+
+## 6. The events of the modules
+
+A module raises events of its own for its subscribers, in its document and in the others, on a
+channel of its own (`broadcast.js`): groups, tabs, windows, containers, the cloud, the debug flag.
+The convention of an event:
+
+- The message is `{action, …fields}`, the fields next to `action`.
+- An event about a thing says what happened to it, in the past tense: `added`, `removed`.
+- A stage of a process is named by the stage, as the browser names the stages of a load
+  (`loadstart`, `progress`, `loadend`): `start`, `progress`, `success`, `fail`, `finish`. The stages
+  of the sync are `sync-start` and so on (`DESIGN-CLOUD-UPLOAD.md` §7).
+- A dot narrows the subject, one thing of the kind: `updated.group`, `removed.unsync`. A colon gives
+  another composition of the data of the same event: `changed:keys` is the same change, only the
+  names.
+- The same name in two modules carries the same fields.

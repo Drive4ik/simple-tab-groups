@@ -1,7 +1,7 @@
 # Listeners — `listeners.js`, the subscription is synchronous, the handler comes later
 
 How the add-on subscribes to the browser events: the module `addon/src/js/listeners.js`,
-universal and shared with the plugins (`CLAUDE.md`, "Modules shared with the plugins"). The module
+universal and shared with the plugins (§4). The module
 lives outside this repository as well, so its code names no document of STG. Its promises are
 checked by a test in Node, `addon/test/listeners.test.js` (`npm run test` in the root). What the
 handlers of the events do is `DESIGN-EVENTS.md`.
@@ -72,8 +72,7 @@ before the first one and after the last one is removed or cleared alike, it keep
   after the delivery declines the event and is not called at a later `add`; the event stays kept
   for the others. No module of STG adds handlers that way: the
   `add` calls stand in the body of a module, one synchronous run. The module keeps the promise
-  all the same, for any add-on that imports it (`CLAUDE.md`, "A universal module keeps its
-  promise for any add-on").
+  all the same, for any add-on that imports it (§4).
 - `returnPromise`: the browser takes an answer from the listener. The instance calls every
   handler, collects the outcome of each (`result`, `threw`, `error`, and `response` — the answer
   channel of its own when the scheme names the argument a handler answers through, `answerArg`:
@@ -160,3 +159,22 @@ the root of the extension the way the browser resolves the manifest: `bg.html`, 
 `/bg.html` name one page. Their event objects have the methods of a browser event
 (`addListener`, `removeListener`, `hasListener`), so `unsubscribe` and the check of `add` work
 for them the same way.
+
+## 4. The modules shared with the plugins, the universal modules
+
+`plugins/modules/` holds the copies of the modules the plugins share with the add-on:
+`constants.js`, `lang.js`, `listeners.js`, `module-runner.js`, `notification.js`, `downloads.js`.
+`plugins/modules/utils.js` is a module of the plugins' own that only shares its name with the
+add-on's `utils.js`: that one is not shared and is changed freely.
+
+- The developer copies a module there by hand from `addon/src/js/` once it is ready, and
+  `plugins/modules/copy-modules.bat` spreads the copies into every plugin (`xcopy /U`: only the
+  files a plugin already has). The plugins run the old copy until then.
+- The minimum Firefox of the plugins is 128, below the one of the add-on: no `using` in these
+  modules.
+
+These modules and the browser stub, `browser-stub/browser-stub.js`, are universal: they promise
+their behavior to any add-on that imports them, not to STG alone. A promise a module breaks under
+some permitted use is a bug of the module, even when STG and its plugins never use it that way:
+another add-on may, and will do exactly what counts as unreachable in STG. A change of such a
+module is weighed against every permitted use, not against the calls STG makes today.
