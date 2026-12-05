@@ -54,7 +54,7 @@ async function disableDebug() {
     await saveConsoleLogs();
 }
 
-const USER_DATA_KEYS = new Set(['title', 'proposalTitle', 'linkText', 'selectionText', 'icon', 'icons', 'iconUrl', 'favIconUrl', 'thumbnail', 'filename', 'catchTabRules']);
+const USER_DATA_KEYS = new Set(['title', 'proposalTitle', 'linkText', 'selectionText', 'icon', 'icons', 'iconUrl', 'favIconUrl', 'thumbnail', 'filename', 'catchTabRules', 'autoBackupFilePath', 'temporaryContainerTitle']);
 const urls = new Map; // url → URL_n / FILE_n / VIEW_SOURCE_n / URL_CONTAINS_URL_n
 let urlIndex = 1;
 

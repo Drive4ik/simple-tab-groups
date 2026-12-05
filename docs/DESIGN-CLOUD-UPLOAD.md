@@ -17,6 +17,7 @@ treats such a group, and how an attempt of the sync runs, is retried and reporte
 | Keep local tabs since | Trust cloud: a local tab absent in the cloud record of its group is kept and uploaded when its `lastAccessed` is later than this moment, else it was removed on another device. `lastAccessed` is the moment the tab was created or last lost the focus, and the active tab of a window reads as now (BEHAVIOR-CREATE-TABS.md §58). The moment is `time` of the sync memory, in the clock of this device like `lastAccessed`; a manual trust cloud (the button, a restore of a revision) takes now instead — no local tab absent in the cloud survives, the active tab of each window aside; no memory, or `time` still in the future at the sync (the clock was set back) — nothing is removed. The gaps — §5 |
 | NewCloudGroups mark | "The cloud has not seen this group yet" (`sync/new-cloud-groups.js`): the group is uploaded instead of being removed as "removed on another device". Set on creation, undo-remove, backup restore and when the checkbox is turned on; cleared only after the group went to the cloud as a full record |
 | Trust local / trust cloud | The sync branch: the cloud has not changed since my last sync (the file blob sha of the gist equals `contentSha` of the sync memory — the content, not a clock) → local wins; it has → the cloud wins. A manual sync picks the branch explicitly |
+| Local | What belongs to the device the code runs on, in a sync and in a restore of a backup: the local data, a local group, the local default group, a local value — as the code names it (`localData`, `localGroup`, `TRUST_LOCAL`). "Device" is said only where one of several devices is meant: another device, each device, this device and the others. What never goes to the cloud is local-only: a local-only group (the local copy above), a local-only setting (`LOCAL_ONLY_OPTION_KEYS`, `DESIGN-DATA.md` §1) |
 
 ## 2. The rules per group
 
@@ -140,7 +141,7 @@ cloud meanwhile — the sync memory tells "I switched it" from "another device s
   the window and a browser restart leave the stamp as it is (BEHAVIOR-CREATE-TABS.md §58,
   BEHAVIOR-MOVE-TABS.md §8).
   An archived tab carries `lastAccessed` into the cloud, and a matched archived tab takes the stamp
-  of the cloud record (`syncTabKeys`): after one round every device holds the same stamps and a
+  of the cloud record (`syncTabs`): after one round every device holds the same stamps and a
   trust local upload sees no difference in them, while for an archive the comparison crosses the
   clocks of two devices. A restore of a backup stamps its archived tabs with the moment of the
   restore (`restoreBackup`): the tabs the user brought back count as touched, like the live tabs of
@@ -154,21 +155,32 @@ cloud meanwhile — the sync memory tells "I switched it" from "another device s
 
 - Every group carries the key `uploadToCloud` (`true`/`false`); the default group settings
   (`defaultGroupProps`) carry it only when the user changed the default. Migration entry "6"
-  fills the groups with `true` - the cloud appeared in 6, the pre-6 data has nothing to carry
-  over.
+  fills the groups of the storage with `true` - the cloud appeared in 6, the pre-6 data has
+  nothing to carry over. A full record of a gist carries the key always: no gist is older than
+  the format that brought the key in.
 - Every archived tab carries `lastAccessed`, the moment it was last used before the archiving.
   The archives of 5.x carry none: migration entry "6" gives them the moment of the migration.
-- In the gist: a full record or a stub `{id, uploadToCloud: false}`. A migration of the gist
-  data must skip the stubs — they have no `tabs`. The sync memory — `storage.lastSync`: `gist`,
-  `uploadedGroupIds`, `localOnlyGroupIds`, `stubGroupIds`, `time`.
+- In the gist: a full record or a stub `{id, uploadToCloud: false}`. A stub never reaches an
+  entry of the migration: the sync takes the stubs out of the groups of the gist before the
+  migration and puts each back in its place after it (`extractGroupStubs`, `insertGroupStubs`),
+  and the options page takes them out of a gist imported as a backup before its migration, for
+  good (`DESIGN-DATA.md` §6). An entry gets groups with tabs alone. The sync memory — `storage.lastSync`: `gist`, `uploadedGroupIds`,
+  `localOnlyGroupIds`, `stubGroupIds`, `time`.
+- The gist holds the data of the add-on without the local-only settings, `LOCAL_ONLY_OPTION_KEYS`:
+  the auto backup and the sync itself are set on each device for that device, so they neither go
+  to the cloud nor come from it (`DESIGN-DATA.md` §1). The first gist is made of the keys of the
+  cloud alone, and nothing gives the gist one of them later. A local-only setting somebody
+  wrote into the gist by hand is not read by the sync and stays in the gist.
+- A gist of an older format lacks the keys its format did not know: a migration entry gives the
+  gist none. The merge takes them from the local data (§7).
 
 ## 7. A sync attempt and its failure
 
-How an attempt runs, how a failure is retried and reported, and what the user sees. The code is
-`cloudSync`, `resetSyncAlarm` and `onAlarm` in `background.js`; `synchronization`,
-`shouldShowSyncErrorNotification`, `getSyncRetryDelayInMinutes` and `isTemporaryError` in
-`cloud.js`; the classification of the GitHub responses in `githubgist.js`; `CloudError` in
-`error.js`.
+How an attempt runs, what it does with the data of the gist, how a failure is
+retried and reported, and what the user sees. The code is `cloudSync`, `resetSyncAlarm` and
+`onAlarm` in `background.js`; `synchronization`, `syncData`, `shouldShowSyncErrorNotification`,
+`getSyncRetryDelayInMinutes` and `isTemporaryError` in `cloud.js`; the classification of the GitHub
+responses in `githubgist.js`; `CloudError` in `error.js`.
 
 ```txt
 trigger ──▶ cloudSync ──▶ Cloud.synchronization ──▶ the events of the `cloud` channel ──▶ the button, the popup, the options page
@@ -186,25 +198,115 @@ trigger ──▶ cloudSync ──▶ Cloud.synchronization ──▶ the events
   a manual sync when the last successful one was before the start: the manual sync then counts as
   the run, so the auto sync does not follow it at once. The retry counter is cleared at the start
   of the add-on.
-- **The attempt.** `synchronization` sends `sync-start`, `sync-progress`, `sync-end` or
-  `sync-error`, and `sync-finish` on the `cloud` channel. The background draws the ring of
-  progress on the button of the add-on: green at the end, red on a failure, the ordinary button
-  five seconds later. The popup shows the progress on its sync button and, on a failure, the
-  warning icon with the text in the title; the options page shows the same in its block. The
-  result of a failed attempt carries the error as an object, `syncResult.error`
-  (`nativeErrorToObject`), next to `temporary` and `retryAfter`; the text of the failure goes
-  into `storage.lastError`, the page reads it every 30 seconds.
+- **The attempt.** `synchronization` sends the stages of the sync on the `cloud` channel:
+  `start.sync`, `progress.sync` with the percent, then `success.sync` or `fail.sync`, and
+  `finish.sync` whatever the outcome (how a stage is named — `DESIGN-MESSAGES.md` §6). The
+  background draws the ring of progress on the button of the add-on: green at the end, red on a
+  failure, the ordinary button five seconds later. The popup shows the progress on its sync
+  button and, on a failure, the warning icon with the text in the title; the options page shows
+  the same in its block. The result of a failed attempt carries the error as an object,
+  `syncResult.error` (`nativeErrorToObject`), next to `temporary` and `retryAfter`; the text of
+  the failure goes into `storage.lastError`, the page reads it every 30 seconds.
+- **The data of the gist.** Before the merge the sync brings the data of the gist to the shape of
+  the add-on (`DESIGN-DATA.md` §1), as the start does with the storage — read, migrate, save:
+  1. the stubs wait aside (§6);
+  2. the migration takes the data as the data of the cloud (`DESIGN-DATA.md` §4). Data newer than
+     the add-on stops the sync with the request to update the add-on: it is told by `version`
+     alone, before anything else in the data is looked at. Data that is not newer must have
+     `version` and a list of groups, each with a list of its tabs; data of an older major is
+     migrated: an entry converts what the gist holds and gives it no key;
+  3. the keys of the format of the gist must be there: in a gist of the format of the add-on every
+     key of the data of the cloud, `CLOUD_DATA_KEYS`; in a migrated gist `version`, the groups and
+     the default group — a setting its format did not know is no damage;
+  4. the stubs go back, each in its place among the groups;
+  5. the containers of both sides get their common names.
+
+  Then the merge goes subject by subject, one function for each: the settings, the default group,
+  the groups, the containers. What the format of an older gist did not know, a subject takes from
+  the local data itself, before it compares:
+  - a setting the gist lacks takes the local value, and nothing is compared for it. The merge
+    walks the settings of the cloud without the default group;
+  - the default group of a migrated gist keeps the keys of the local default group its first
+    group that is no stub does not hold (`DESIGN-DATA.md` §6). It goes before the groups: it
+    reads them as the gist holds them, before they are given what they lack;
+  - a group of the gist, a stub aside, takes every key it lacks from the local group with the
+    same id, and a group the local data has not takes it as a new local group gets it, with the
+    local default group.
+
+  A key of a group may hold the id of a container, so all of it goes after the common names. Only
+  the default group asks whether the gist was migrated: a key absent from it in a gist of the
+  format of the add-on says "at its default". A setting and a key of a group are told by their
+  absence alone: a gist of the format of the add-on without a setting never gets to the merge
+  (step 3).
+
+  A place that gives the data of the gist a local value marks the gist as changed right there, so
+  that same sync uploads it. A migrated gist is uploaded anyway (below); the mark makes the
+  upload follow the write itself, not a condition checked elsewhere. So a record of a group that
+  lost a key by hand in a gist of the format of the add-on gets the local value of the key and
+  goes back into the gist with it at once.
+
+  What the format of an older gist did not know stays as it is locally, whatever is trusted:
+  trust settles which of two values wins, and the gist has none. A group both sides have keeps
+  such a key as the local group has it; a group that comes from the gist gets it as any new local
+  group does.
+
+  A gist without `version`, without the default group, without a list of groups, with a group
+  that has no tabs and is no stub, or, being of the format of the add-on, without another key of
+  the data was edited by hand: the add-on writes no such gist. The sync stops on it with the
+  error of a gist with incorrect data, `githubInvalidGistContent`, the one of a gist that is no
+  JSON, before it writes anything locally or into the gist. No default fills the absent key in: a
+  value nobody chose would become a setting of the user. The default group is asked of a gist of
+  any format: every format has it, and its value holds ids of containers, which are named another
+  way locally until step 5.
+
+  A gist that was migrated is uploaded by this same sync, even when the merge changed nothing:
+  after the sync the cloud holds data of the format of the add-on, with the local values for
+  what the older format did not know. The device that syncs first after the update of the
+  add-on puts its values there, and the others take them when the cloud is trusted. The
+  migration is the duty of a major (`DESIGN-DATA.md` §4), not a cost: from the first such upload
+  a device on the previous major gets the request to update the add-on at its sync, until it is
+  updated.
+- **The local save.** The read of the local data, the merge and the save of its result are one
+  turn of the queue of the groups (`DESIGN-QUEUES.md` §2): an edit of the groups made meanwhile
+  waits for the turn and lands on the merged groups. The settings have no queue, so of them the
+  sync saves only the keys the merge changed: a setting the user changed after that read, and
+  the merge did not, is not overwritten by what the sync read (`DESIGN-SETTINGS.md` §6). The
+  default container is named back the local way before the settings are saved: the default group
+  names it too.
+- **What the merge changed.** The merge marks what it changed locally in `changes.local`, by the
+  kind of data, each a `Set`: `settingKeys`, the settings that took the value of the cloud;
+  `groupIds`, the groups in which anything changed — a key of the group, a sub-group, a tab, a
+  link between tabs, a new group from the cloud; `groupsToRemove`, the groups the cloud removes;
+  `tabsToRemove`, the tabs the sync closes. A place of the merge that changes a local group adds
+  its id and tells no details. Whether the list of the tabs of a group changed is told once, when
+  the merged list is whole: a local tab the cloud has not is put back last, and until then the tabs
+  after it look shifted though nothing moved. The order of the groups is no mark: the sync compares the ids of
+  the groups in a row, taken as a string right after the read and again after the merge — a
+  string, since the merge replaces the array of the groups. The groups changed when `groupIds` is
+  not empty or the two rows differ; then the merged groups are saved after the settings, else
+  nothing more: a sync that changed the settings alone saves them, writes no groups and does not
+  walk the tabs. After the turn, when the groups changed, the sync brings into the browser only
+  the groups of `groupIds` that are not archived, each whole: it creates their missing tabs, puts
+  the sub-groups into the sessions, sorts the tabs, applies the sub-groups and the links, and hides
+  the tabs of a group that is not loaded. The tabs of a group the merge did not change are not
+  touched, and a new order of the groups alone moves no tab: the sort is inside a group. Then the
+  sync rebuilds the menus and tells the open pages with `updated.all` of the groups. The marks
+  stay inside the module: the result of the sync, which the events of its stages carry, has none.
 - **Two kinds of failure.** Temporary: the network, a GitHub 5xx, the rate limit with its
   `retry-after`, the gist changed from another device during the sync. Permanent: a bad token,
-  no gist, data newer than the add-on. A temporary one is retried by `cloud-retry` in 3, 6 and 9
-  minutes, or at the moment GitHub names, three times at most (`MAX_RETRY_ATTEMPTS`); a
-  permanent one is not retried.
+  no gist, a gist with incorrect data, data newer than the add-on. A temporary one is retried by
+  `cloud-retry` in 3, 6 and 9 minutes, or at the moment GitHub names, three times at most
+  (`MAX_RETRY_ATTEMPTS`); a permanent one is not retried. Turning the sync off leaves the alarm
+  `cloud-retry` as it is: whether the sync is on is asked when the alarm runs, and a retry of a
+  sync that is off does nothing. So an attempt that fails after the sync was turned off is not
+  retried either, and a sync turned off and on again keeps its retry.
 - **The notification `cloud-error`.** One at a time, a new one replaces the old. Auto and a
   permanent failure: at once. A retry: only after the third failed one. Manual: the pages are
-  asked first whether one listens to the channel (`sync-ui-request`), and an open page shows the
-  error itself; without a page — a hotkey — the notification. It lives 3 minutes after an auto
-  or a retry and 45 seconds after a manual one; a click opens the options page at the sync
-  section. An empty token is never notified: the sync is on but not set up.
+  asked first whether one of them shows the sync (`request.sync.ui`); a page that does answers
+  `response.sync.ui` and shows the error itself; without a page — a hotkey — the notification.
+  It lives 3 minutes after an auto or a retry and 45 seconds after a manual one; a click opens
+  the options page at the sync section. An empty token is never notified: the sync is on but
+  not set up.
 - **The period is not touched.** A failure of any kind leaves the alarm `cloud` as it is: the
   next period tries again.
 

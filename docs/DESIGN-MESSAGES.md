@@ -1,10 +1,11 @@
 # Messages — whom the background trusts
 
 Who may ask the background to run a module by name, what the content script is allowed to send,
-how a page talks to the background through its port, and how the events of the modules are named
-(§6). The code is `addon/src/background.js`
-(`isStgSender`), `addon/src/js/messages.js` and `addon/src/web/content-script.js`; the browser
-facts are `BEHAVIOR-CREATE-TABS.md` §56 and §63.
+how a page talks to the background through its port, and the events of the modules: who raises
+them, how they are named and what a handler gets (§6). The code is `addon/src/background.js`
+(`isStgSender`), `addon/src/js/messages.js` and `addon/src/web/content-script.js`, for the events
+`addon/src/js/broadcast.js` and `channel-utils.js`; the browser facts are
+`BEHAVIOR-CREATE-TABS.md` §56 and §63.
 
 ## 1. The own sender
 
@@ -96,16 +97,110 @@ the value of the method, and its error rejects the promise of the sender.
 
 ## 6. The events of the modules
 
-A module raises events of its own for its subscribers, in its document and in the others, on a
-channel of its own (`broadcast.js`): groups, tabs, windows, containers, the cloud, the debug flag.
-The convention of an event:
+A module raises events of its own for its subscribers. `on(actions, handler, prefs)` of the module
+subscribes a function to one event or to several and gives back the function that unsubscribes
+it; `off(handler, actions)` unsubscribes too. The handler is called with the message of the event.
+The same function subscribed to the same event twice is one handler: the second call adds nothing,
+and its prefs are not applied.
 
-- The message is `{action, …fields}`, the fields next to `action`.
+### Who raises
+
+The list of the handlers, `on`, `off` and the dispatch are built in one place, `createEmitter` of
+`channel-utils.js`; a module that raises events takes one for itself.
+
+A channel is `broadcast.js`. The query of the import names it (`broadcast.js?channel=groups`),
+and every distinct name is a `BroadcastChannel` of that name with the handlers of its context
+(`DESIGN-MODULES.md` §1). An event sent on a channel reaches the handlers of every open context
+of the add-on; the sender's own context gets it too, unless the sender leaves itself out, as the
+channels of tabs, windows and containers do. The channels and their events:
+
+- `stg`, the main channel, the one of an import without a query — what belongs to no module of its
+  own: `show-error-notification`, a document asks the background for the notification of an error
+  (`DESIGN-LOGGER.md` §3); `add-restore-tab-on-removed-window {tabId}`, `tabs.js` tells `windows.js`
+  of a tab that closes with its window;
+- `groups` — `added {group, windowId}`, `updated {groupId, changeInfo}`,
+  `removed {groupId, windowId}`, `loaded {groupId, windowId, addTabs}`,
+  `unloaded {groupId, windowId}`, `updated.all`,
+  `updated.needBlockBeforeRequest {needBlockBeforeRequest}` (`DESIGN-EVENTS.md` §5);
+- `tabs` — `updated {tabId, changeInfo}`, `updated.group {groupId}`, `updated.unsync {windowId}`,
+  `removed {tabId, groupId}`, `removed.unsync {tabId}`;
+- `windows` — `opened {windowIds}`, `closed {windowIds}`;
+- `cloud` — the stages of a sync: `start.sync`, `progress.sync {progress}`, then `success.sync` or
+  `fail.sync`, and `finish.sync`, the last three with the result of the sync; `request.sync.ui`
+  and `response.sync.ui`, the question of the background whether a page shows the sync and the
+  answer of such a page (`DESIGN-CLOUD-UPLOAD.md` §7);
+- `containers` — `updated {containers}`;
+- `debug` — `changed {mode}`.
+
+Two modules raise events that are no channel: the add-on sends nothing between the contexts for
+them. The browser tells every context of a write of the storage itself (`BEHAVIOR-STORAGE.md`
+§4), and `storage.js` and `settings.js` of a context tell the subscribers of that context
+(`DESIGN-SETTINGS.md`):
+
+- `Storage.on` — the keys of `storage.local`: `added.<key>`, `changed.<key>` or `removed.<key>`
+  for every key of a write, then `changed` and `changed:keys` for the write as a whole;
+- `Settings.on` — the settings, and real changes alone: `changed.<key>`, then `changed` and
+  `changed:keys`.
+
+When each of them comes is told by the spec of its module, `storage` and `settings`.
+
+### The message and the name
+
+- The message is `{action, …fields}`: `action` is the name of the event, the fields lie next to
+  it.
 - An event about a thing says what happened to it, in the past tense: `added`, `removed`.
+- An event of a change of one thing carries its id and the changed fields, and nothing more:
+  `updated` of a group is `{groupId, changeInfo}`, of a tab `{tabId, changeInfo}`. It goes out
+  after the change is stored, so a handler that reads the thing by the id gets the new state; a
+  handler that does not find the thing by then skips the event.
 - A stage of a process is named by the stage, as the browser names the stages of a load
-  (`loadstart`, `progress`, `loadend`): `start`, `progress`, `success`, `fail`, `finish`. The stages
-  of the sync are `sync-start` and so on (`DESIGN-CLOUD-UPLOAD.md` §7).
-- A dot narrows the subject, one thing of the kind: `updated.group`, `removed.unsync`. A colon gives
-  another composition of the data of the same event: `changed:keys` is the same change, only the
-  names.
+  (`loadstart`, `progress`, `loadend`): `start`, `progress`, `success`, `fail`, `finish`.
+- A dot narrows the subject: `updated.group`, `removed.unsync`, `changed.<key>`. For a stage the
+  subject is the process: `start.sync` is the sync of the cloud, and another process of the cloud
+  gets a subject of its own, not a prefix.
+- A colon gives another composition of the data of the same event: `changed:keys` is the same
+  change, only the names.
+- An event about a key of the storage carries the kind of the change in its name: `added.<key>`
+  with `{key, newValue}` — the key was not there; `changed.<key>` with
+  `{key, oldValue, newValue}` — written over a former value; `removed.<key>` with
+  `{key, oldValue}`.
 - The same name in two modules carries the same fields.
+
+The exception to the rule that a name says what happened. `changed.<key>` says the value is
+another one, and `Storage.on` keeps that word for a scalar only: an object and an array come on
+every write over a former value, with an equal content too. Comparing big values on every write
+of the groups is expensive, and a subscriber may not need it. A subscriber that needs the
+difference asks for it by the pref `skipEqual` of its subscription. It is then called only when
+the value of the key really changed — an object is compared by its content, the first write of a
+key and its removal are always a change — and a batch event brings it the changed keys alone. The
+comparison is made only for a subscriber that asked. The whole table, every event without
+`skipEqual` and with it, is in the spec `storage`, the scenario "Every event without skipEqual and
+with it". `Settings.on` has no such exception: it tells of real changes alone.
+
+### What a subscription takes
+
+A wrong subscription is a mistake of the developer: `on` throws and subscribes nothing.
+
+- The handler is a function.
+- The prefs of a subscription are the third argument of `on`, an object. A module declares the
+  keys it takes, and a key it has not declared throws. What a key means is decided by the module
+  that raises the events, the builder only keeps the prefs next to the handler. `Storage.on`
+  declares one key, `skipEqual`; `Settings.on` and the channels declare none.
+- A module may declare the names of its events; then a subscription to any other name throws,
+  `*` — every event — as well. `Settings.on` declares its names: `changed`, `changed:keys` and
+  `changed.<key>` of every setting. The channels declare none, there a name is any: a mistyped
+  one subscribes a handler that is never called.
+
+### What a handler gets
+
+- Every handler that is called gets a copy of the message of its own (`structuredClone`). What a
+  handler changes in it reaches neither the next handler nor the data of the module that raised
+  the event — in the context that raised the event as in any other.
+- A handler that throws stops neither the other handlers of the event nor the module that raised
+  it. The error goes to the logger the module gave the builder, with the name of the event and
+  without the message: a message may carry the data of the user. `storage.js` and `settings.js`
+  give their own logger: the error is among the saved errors, and the user is shown nothing. A
+  channel gives none, and its errors go to the console: `logger.js` itself imports
+  `broadcast.js`, so neither `broadcast.js` nor `channel-utils.js` can import it.
+- An error inside an `async` handler passes the dispatch by: it is an unhandled rejection of its
+  page, and the logger treats it as any error nobody caught (`DESIGN-LOGGER.md` §3).

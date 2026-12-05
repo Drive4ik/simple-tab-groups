@@ -1,6 +1,7 @@
 
 import * as Constants from './constants.js';
 import * as Utils from './utils.js';
+import {compareNumericVersions} from './version-utils.js';
 import * as Permissions from './permissions.js';
 import Queue from './queue.js';
 import Logger from '/js/logger.js';
@@ -82,7 +83,7 @@ export async function checkVersion() {
     try {
         const {data: hostVersion} = await sendMessage.call(turn, 'get-version');
 
-        const versionDiffIndex = Utils.compareNumericVersions(Constants.HOST.VERSION, hostVersion);
+        const versionDiffIndex = compareNumericVersions(Constants.HOST.VERSION, hostVersion);
 
         if (versionDiffIndex > 0) {
             let version;

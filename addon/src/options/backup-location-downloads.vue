@@ -21,9 +21,6 @@ export default {
     components: {
         'context-menu': contextMenu,
     },
-    created() {
-        this.$on('options-reloaded', () => this.addCustomWatchers());
-    },
     methods: {
         lang: Lang,
         addCustomWatchers() {

@@ -2,7 +2,7 @@
 // import * as Constants from './constants.js';
 import * as Utils from './utils.js';
 import Logger from './logger.js';
-import * as Storage from './storage.js';
+import * as Settings from './settings.js';
 import * as Downloads from './downloads.js';
 
 const logger = new Logger('File');
@@ -155,9 +155,7 @@ export async function testBackupFilePath(filePath, exploreFolder = false) {
 export async function openBackupFolder() {
     const TEMP_FILE_NAME = 'folder-check';
 
-    let {autoBackupFilePath} = await Storage.get('autoBackupFilePath');
-
-    autoBackupFilePath = autoBackupFilePath.replaceAll('\\', '/');
+    let autoBackupFilePath = Settings.get('autoBackupFilePath').replaceAll('\\', '/');
 
     const slashIndex = autoBackupFilePath.lastIndexOf('/');
 

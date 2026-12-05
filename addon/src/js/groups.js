@@ -5,6 +5,7 @@ import Queue from './queue.js';
 import * as GroupsBroadcast from './broadcast.js?channel=groups';
 import * as Constants from './constants.js';
 import * as Storage from './storage.js';
+import * as Settings from './settings.js';
 import * as Cache from './cache.js';
 import Notification from './notification.js';
 import Lang from '/js/lang.js';
@@ -281,8 +282,15 @@ export function sendAdded(group, windowId) {
     send('added', {group, windowId});
 }
 
-export function sendUpdated(group, fullGroup) {
-    send('updated', {group, fullGroup});
+// goes out after the change is stored: a handler reads the group by its id (docs/DESIGN-MESSAGES.md §6)
+export function sendUpdated(groupId, changeInfo) {
+    send('updated', {groupId, changeInfo});
+}
+
+function sendUpdatedContainers(groups) {
+    for (const {id, newTabContainer, catchTabContainers, excludeContainersForReOpen} of groups) {
+        sendUpdated(id, {newTabContainer, catchTabContainers, excludeContainersForReOpen});
+    }
 }
 
 export function sendRemoved(groupId, windowId) {
@@ -312,10 +320,15 @@ if (Constants.IS_BACKGROUND_PAGE) {
         using turn = await writeQueue.wait('containers-changed');
 
         const {groups} = await load();
+        const changedGroups = normalizeContainersInGroups(groups);
 
-        if (normalizeContainersInGroups(groups)) {
+        if (changedGroups.length) {
             await save.call(turn, groups);
+
+            sendUpdatedContainers(changedGroups);
         }
+
+        await normalizeContainersInDefaultGroup();
     });
 }
 
@@ -387,7 +400,7 @@ export async function save(groups, withMessage = false) {
 
     await Storage.set({groups});
 
-    send('saved', {needBlockBeforeRequest: isNeedBlockBeforeRequest(groups)});
+    send('updated.needBlockBeforeRequest', {needBlockBeforeRequest: isNeedBlockBeforeRequest(groups)});
 
     if (withMessage) {
         sendUpdatedAll();
@@ -441,8 +454,23 @@ export function create(id, title, defaultGroupProps = {}) {
     return group;
 }
 
-export async function getDefaults() {
-    const {defaultGroupProps} = await Storage.get('defaultGroupProps');
+// the props of the default group whose keys the groups do not hold (docs/DESIGN-DATA.md §6)
+export function getMissingDefaultGroupProps(groups, defaultGroupProps) {
+    // the groups of one data hold the same keys: the first one is enough
+    const group = groups[0] ?? {};
+    const missingProps = {};
+
+    for (const [key, value] of Object.entries(defaultGroupProps)) {
+        if (!Object.hasOwn(group, key)) {
+            missingProps[key] = structuredClone(value);
+        }
+    }
+
+    return missingProps;
+}
+
+export function getDefaults() {
+    const defaultGroupProps = Settings.copy('defaultGroupProps');
 
     const defaultGroup = create(undefined, undefined, defaultGroupProps);
     const defaultCleanGroup = create(undefined, undefined, {});
@@ -461,12 +489,6 @@ export async function getDefaults() {
         defaultCleanGroup,
         defaultGroupProps,
     };
-}
-
-export async function saveDefault(defaultGroupProps) {
-    using log = logger.start('saveDefault', defaultGroupProps);
-
-    await Storage.set({defaultGroupProps});
 }
 
 export async function add(windowId, tabIds = [], title = null) {
@@ -495,7 +517,7 @@ export async function add(windowId, tabIds = [], title = null) {
         using turn = await writeQueue.wait('add');
 
         const {groups} = await load();
-        const {defaultGroupProps} = await getDefaults();
+        const {defaultGroupProps} = getDefaults();
 
         newGroup = create(createId(), title, defaultGroupProps);
 
@@ -539,13 +561,11 @@ export async function addByUser(windowId, tabIds, proposalTitle, params = {}) {
         return group ? {group} : {error: 'the group was not created'};
     };
 
-    const {alwaysAskNewGroupName} = await Storage.get('alwaysAskNewGroupName');
-
-    if (!alwaysAskNewGroupName) {
+    if (!Settings.get('alwaysAskNewGroupName')) {
         return await added();
     }
 
-    const {defaultGroupProps} = await getDefaults();
+    const {defaultGroupProps} = getDefaults();
     const title = createTitle(proposalTitle, null, defaultGroupProps);
     const focusedWindow = await Windows.getFocusedNormalWindow();
 
@@ -600,7 +620,6 @@ export async function remove(groupIds) {
         using turn = await writeQueue.wait('remove');
 
         const {groups} = await load(null, true);
-        const {defaultGroupProps} = await getDefaults();
 
         removedGroups = groups.filter(group => idsToRemove.has(group.id));
 
@@ -615,6 +634,8 @@ export async function remove(groupIds) {
         // never hidden orphan tabs whose group is already gone
         await Tabs.remove(removedGroups.flatMap(group => group.isArchive ? [] : group.tabs), {ungroupNative: false, keepWindowsAlive: false});
 
+        // read after the tabs have closed, right before its write (docs/DESIGN-SETTINGS.md §6)
+        const {defaultGroupProps} = getDefaults();
         let defaultGroupPropsChanged = false;
 
         for (const group of removedGroups) {
@@ -628,7 +649,7 @@ export async function remove(groupIds) {
         await save.call(turn, restGroups);
 
         if (defaultGroupPropsChanged) {
-            await saveDefault(defaultGroupProps);
+            await Settings.save({defaultGroupProps});
         }
     }
 
@@ -698,9 +719,7 @@ async function addUndoRemove(groupToRemove) {
             module: ['groups', 'restore', groupToRemove.id],
         });
 
-        const {showNotificationAfterGroupDelete} = await Storage.get('showNotificationAfterGroupDelete');
-
-        if (showNotificationAfterGroupDelete) {
+        if (Settings.get('showNotificationAfterGroupDelete')) {
             await Notification(['undoRemoveGroupNotification', groupToRemove.title], {
                 id: restoreId,
                 module: ['groups', 'restore', groupToRemove.id],
@@ -749,11 +768,13 @@ export async function restore(groupId) {
 
         groups.splice(index, 0, group);
 
-        normalizeContainersInGroups(groups);
+        const changedGroups = normalizeContainersInGroups(groups);
 
         NewCloudGroups.add(group.id);
 
         await save.call(turn, groups);
+
+        sendUpdatedContainers(changedGroups);
     }
 
     if (group.tabs.length && !group.isArchive) {
@@ -805,7 +826,7 @@ export async function update(groupId, updateData) {
     // updateData = JSON.clone(updateData); // clone need for fix bug: dead object after close tab which create object
 
     if (updateDataKeys.has('title')) {
-        const {defaultGroupProps} = await getDefaults();
+        const {defaultGroupProps} = getDefaults();
         updateData.title = createTitle(updateData.title, groupId, defaultGroupProps).slice(0, 256);
         updateData.title = Utils.format(updateData.title, {index: groupIndex + 1});
     }
@@ -818,10 +839,7 @@ export async function update(groupId, updateData) {
 
     await save.call(turn, groups);
 
-    sendUpdated({
-        id: groupId,
-        ...updateData,
-    }, group);
+    sendUpdated(groupId, updateData);
 
     if (updateDataKeys.intersection(KEYS_RESPONSIBLE_VIEW).size) {
         await Browser.actionGroup(group);
@@ -1079,7 +1097,7 @@ export async function archiveToggle(groupId) {
 
     await Tabs.remove(tabsToRemove, {ungroupNative: false, keepWindowsAlive: false});
 
-    sendUpdated(group, group);
+    sendUpdated(group.id, group);
 
     await Browser.actionLoading(false);
 
@@ -1126,17 +1144,17 @@ function isCatchedUrl(url, catchTabRules) {
         });
 }
 
+// the containers that are gone leave the groups; gives the groups it changed
 export function normalizeContainersInGroups(groups) {
     const allContainers = Containers.query({defaultContainer: true, temporaryContainer: true});
-
-    let hasChanges = false;
+    const changedGroups = [];
 
     for (const group of groups) {
-        const oldNewTabContainer = group.newTabContainer,
-            oldCatchTabContainersLength = group.catchTabContainers.length,
-            oldExcludeContainersForReOpenLength = group.excludeContainersForReOpen.length;
+        const oldNewTabContainer = group.newTabContainer;
+        const oldCatchTabContainersLength = group.catchTabContainers.length;
+        const oldExcludeContainersForReOpenLength = group.excludeContainersForReOpen.length;
 
-        group.newTabContainer = Containers.get(group.newTabContainer).cookieStoreId;
+        group.newTabContainer = Containers.get(group.newTabContainer)?.cookieStoreId ?? Containers.DEFAULT.cookieStoreId;
         group.catchTabContainers = group.catchTabContainers.filter(cookieStoreId => allContainers[cookieStoreId]);
         group.excludeContainersForReOpen = group.excludeContainersForReOpen.filter(cookieStoreId => allContainers[cookieStoreId]);
 
@@ -1145,20 +1163,31 @@ export function normalizeContainersInGroups(groups) {
             oldCatchTabContainersLength !== group.catchTabContainers.length ||
             oldExcludeContainersForReOpenLength !== group.excludeContainersForReOpen.length
         ) {
-            hasChanges = true;
-
-            if (mainStorage.inited) {
-                sendUpdated({
-                    id: group.id,
-                    newTabContainer: group.newTabContainer,
-                    catchTabContainers: group.catchTabContainers,
-                    excludeContainersForReOpen: group.excludeContainersForReOpen,
-                }, group);
-            }
+            changedGroups.push(group);
         }
     };
 
-    return hasChanges;
+    return changedGroups;
+}
+
+// the same for the default group, a setting (docs/DESIGN-SETTINGS.md §6)
+export async function normalizeContainersInDefaultGroup() {
+    const {defaultGroup, defaultCleanGroup, defaultGroupProps} = getDefaults();
+
+    if (!normalizeContainersInGroups([defaultGroup]).length) {
+        return;
+    }
+
+    // the setting holds only the keys that differ from a clean group
+    for (const key of ['newTabContainer', 'catchTabContainers', 'excludeContainersForReOpen']) {
+        if (String(defaultGroup[key]) === String(defaultCleanGroup[key])) {
+            delete defaultGroupProps[key];
+        } else {
+            defaultGroupProps[key] = defaultGroup[key];
+        }
+    }
+
+    await Settings.save({defaultGroupProps});
 }
 
 export function getCatchedForTab(notArchivedGroups, currentGroup, {cookieStoreId, url}) {
@@ -1385,12 +1414,12 @@ export function getMenuId(groupId, context) {
     return `${context}-${groupId}`;
 }
 
-export async function getMenuProperties(group, context, {showArchivedGroups}) {
+export async function getMenuProperties(group, context) {
     return {
         id: getMenuId(group.id, context),
         title: getTitle(group, 'withSticky withActiveGroup withContainer', Cache.getWindowId(group.id)),
         icon: getIconUrl(group),
         enabled: !group.isArchive,
-        visible: !group.isArchive ? true : showArchivedGroups,
+        visible: !group.isArchive ? true : Settings.get('showArchivedGroups'),
     };
 }

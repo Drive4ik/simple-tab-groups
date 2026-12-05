@@ -24,28 +24,28 @@ export default {
 
         list.add(Cloud.onSyncUiRequestListener());
 
-        list.add(Cloud.on(['sync-start', 'sync-progress', 'sync-end', 'sync-error', 'sync-finish'], () => {
+        list.add(Cloud.on(['start.sync', 'progress.sync', 'success.sync', 'fail.sync', 'finish.sync'], () => {
             this.syncCloudInProgress = true; // any action means that progress is being made
             this.syncCloudClearTimers();
         }));
 
-        list.add(Cloud.on('sync-start', () => {
+        list.add(Cloud.on('start.sync', () => {
             this.syncCloudErrorMessage = '';
         }));
 
-        list.add(Cloud.on('sync-progress', ({progress}) => {
+        list.add(Cloud.on('progress.sync', ({progress}) => {
             this.syncCloudProgress = progress;
         }));
 
-        list.add(Cloud.on('sync-end', () => {
+        list.add(Cloud.on('success.sync', () => {
             // nothing to do
         }));
 
-        list.add(Cloud.on('sync-error', e => {
+        list.add(Cloud.on('fail.sync', e => {
             this.syncCloudErrorMessage = String(objectToNativeError(e.error));
         }));
 
-        list.add(Cloud.on('sync-finish', syncResult => {
+        list.add(Cloud.on('finish.sync', syncResult => {
             this.syncCloudProgressTimer = setTimeout(() => {
                 this.syncCloudProgress = 0;
             }, syncResult.ok ? 600 : 5000);
@@ -56,7 +56,7 @@ export default {
 
             this.syncCloudUpdateInfo();
 
-            this.$emit('sync-finish', syncResult);
+            this.$emit('finish.sync', syncResult);
         }));
     },
     beforeDestroy() {

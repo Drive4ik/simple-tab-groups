@@ -8,7 +8,6 @@ import * as Extensions from '/js/extensions.js';
 import * as Tabs from '/js/tabs.js';
 import * as Groups from '/js/groups.js';
 import * as Windows from '/js/windows.js';
-import * as Cloud from '/js/sync/cloud/cloud.js';
 import {onDebugChanged} from '/js/logger.js';
 
 const mainStorage = localStorage.create(Constants.MODULES.BACKGROUND);
@@ -166,8 +165,13 @@ export default {
                 this.onGroupAdded?.(request);
             }));
             list.add(Groups.on('updated', request => {
-                const group = this.groups.find(group => group.id === request.group.id);
-                Object.assign(group, request.group);
+                const group = this.groups.find(group => group.id === request.groupId);
+
+                if (!group) {
+                    return;
+                }
+
+                Object.assign(group, request.changeInfo);
                 this.onGroupUpdated?.(request);
             }));
             list.add(Groups.on('removed', request => {
@@ -185,13 +189,6 @@ export default {
             list.add(Groups.on('updated.all', async request => {
                 await this.tabGroupsLoad();
                 this.onGroupsUpdatedAll?.(request);
-            }));
-
-            list.add(Cloud.on('sync-end', async request => {
-                if (request.changes.local) {
-                    await this.tabGroupsLoad();
-                    this.onGroupsSyncEnd?.(request);
-                }
             }));
         },
 

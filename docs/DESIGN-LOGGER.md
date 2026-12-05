@@ -13,8 +13,8 @@ A logger is `new Logger(prefix, {prefixes, enabled, debugOnly})`; its prefixes, 
 head every line. A module names its logger by itself (`Constants.MODULES.*` or a string). A page
 names its logger, `self.logger`, by `Constants.PAGES.current`: `Background` for the background;
 the popup, the sidebar, the manager and the options by their `MODULES` names; a help page by the
-name of its file. The mixins of the pages (`global.mixin.js`, `options.mixin.js`) take that name as
-their first prefix. `create(prefix)` gives a logger with one more prefix and the same `enabled`
+name of its file. The mixin of the pages that has a logger, `global.mixin.js`, takes that name as
+its first prefix. `create(prefix)` gives a logger with one more prefix and the same `enabled`
 and `debugOnly`.
 
 The levels are `log`, `info`, `warn`, `debug`, `assert(condition, …)` and `error`. A logger
@@ -157,10 +157,11 @@ The debug page asks the background for both stores by its port, `Logs.get` and `
 (`saveConsoleLogs`) holds the add-on and the browser (version, up time, permissions, storage,
 platform, extensions), the windows and the tabs, `logs` (`Logs.get()`) and `errorLogs`
 (`Errors.get()`), anonymized unless the install is temporary (`normalizeAndClear`: titles,
-proposed titles, link and selection texts, icons, thumbnails, file names and catch rules are
-replaced by a word; http, file and `view-source:` addresses by `URL_n`, `FILE_n` and
-`VIEW_SOURCE_n`, a string with `url=` in it — `about:reader`, the wrapper pages — by
-`URL_CONTAINS_URL_n`; the own uuid is cut); once the file is saved, both stores are cleared.
+proposed titles, link and selection texts, icons, thumbnails, file names, catch rules, the path
+of the backups and the title of the temporary container are replaced by a word, in the storage
+of the add-on and in the records alike; http, file and `view-source:` addresses by `URL_n`,
+`FILE_n` and `VIEW_SOURCE_n`, a string with `url=` in it — `about:reader`, the wrapper pages —
+by `URL_CONTAINS_URL_n`; the own uuid is cut); once the file is saved, both stores are cleared.
 `addon/debug-viewer/` shows the file and knows every shape of a record above; the logs of a
 version before 6, where the level and the arguments were one key `console.<level>` with the
 prefix as the first argument and the scope a mark among them, are brought to that shape as they
@@ -222,11 +223,13 @@ Two kinds of places keep `error` whatever the cause:
 
 ## 8. User data in a record
 
-User data — a title, an address, an icon, a file name, a catch rule — never goes into a record as a
-bare argument or glued into a sentence:
+User data — a title, an address, an icon, a file name, a catch rule, the path of the backups, the
+title of the temporary container — never goes into a record as a bare argument or glued into a
+sentence:
 
 - A title and its kin go inside an object under their own key: `title`, `proposalTitle`,
-  `linkText`, `selectionText`, `favIconUrl`, `thumbnail`, `filename`, `catchTabRules`.
+  `linkText`, `selectionText`, `favIconUrl`, `thumbnail`, `filename`, `catchTabRules`,
+  `autoBackupFilePath`, `temporaryContainerTitle`.
 - An address goes as a whole value.
 - An id or a flag goes instead of the data where it is enough: `{tabId}`, `{hasProposalTitle}`.
 

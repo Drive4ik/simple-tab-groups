@@ -7,7 +7,6 @@ import Listeners from '/js/listeners.js\
 &tabs.onMoved\
 &tabs.onDetached\
 &tabs.onAttached\
-&storage.local.onChanged\
 ';
 import './prefixed-storage.js';
 import Logger from './logger.js';
@@ -26,15 +25,13 @@ import * as SubGroups from './sub-groups.js';
 import * as Operations from './operations.js';
 import * as Windows from './windows.js';
 import * as ConstantsBrowser from './constants-browser.js';
-import * as Storage from './storage.js';
+import * as Settings from './settings.js';
 import * as BrowserSettings from './browser-settings.js';
 
 export {on, off} from './broadcast.js?channel=tabs';
 
 const logger = new Logger('Tabs');
 const mainStorage = localStorage.create(Constants.MODULES.BACKGROUND);
-const settings = await Storage.get(['showTabsWithThumbnailsInManageGroups', 'colorScheme']);
-Cache.setUseThumbnails(settings.showTabsWithThumbnailsInManageGroups);
 const skipTrackingWindows = new Set();
 const skip = {
     created: new Set(),
@@ -43,7 +40,8 @@ const skip = {
 };
 const pendingRealUrls = new Map(); // tabId -> url
 
-Listeners.storage.local.onChanged.add(onStorageChanged, {waitListener: false});
+Cache.setUseThumbnails(Settings.get('showTabsWithThumbnailsInManageGroups'));
+Settings.on('changed.showTabsWithThumbnailsInManageGroups', ({newValue}) => Cache.setUseThumbnails(newValue));
 
 export function addListeners(options) {
     Listeners.tabs.onActivated.add(onActivated, options);
@@ -558,16 +556,6 @@ async function onAttached(tabId, {newWindowId}) { // called when tabs.move()
     if (groupId && attachedTab?.mutedInfo.muted && !attachedTab.hidden) {
         const {group} = await Groups.load(groupId);
         await Groups.showTabs(group, [attachedTab]);
-    }
-}
-
-function onStorageChanged(changes) {
-    if (Storage.isChangedKey('showTabsWithThumbnailsInManageGroups', changes, Boolean)) {
-        settings.showTabsWithThumbnailsInManageGroups = changes.showTabsWithThumbnailsInManageGroups.newValue;
-        Cache.setUseThumbnails(settings.showTabsWithThumbnailsInManageGroups);
-    }
-    if (Storage.isChangedKey('colorScheme', changes, String)) {
-        settings.colorScheme = changes.colorScheme.newValue;
     }
 }
 
@@ -1253,7 +1241,7 @@ export async function add(groupId, cookieStoreId, url, title) {
 const THUMBNAIL_HEIGHT = 192;
 
 export async function updateThumbnail(tabId) {
-    if (!settings.showTabsWithThumbnailsInManageGroups) {
+    if (!Settings.get('showTabsWithThumbnailsInManageGroups')) {
         return;
     }
 
@@ -1941,7 +1929,7 @@ export async function remove(tabs, params = {}) {
 }
 
 export async function sendMessage(tabId, message) {
-    message = {colorScheme: settings.colorScheme, ...message};
+    message = {colorScheme: Settings.get('colorScheme'), ...message};
     return browser.tabs.sendMessage(tabId, message).catch(() => {});
 }
 

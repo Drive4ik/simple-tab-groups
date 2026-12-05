@@ -37,6 +37,7 @@ export default [{
         'reverseTabsOnCreate',
         'enableDarkTheme',
         'autoBackupBookmarksFolderName',
+        'exportGroupToMainBookmarkFolder',
         'showNotificationAfterMoveTab',
         'defaultGroupIconViewType',
         'defaultGroupIconColor',
@@ -52,8 +53,97 @@ export default [{
         'autoBackupByDayIndex',
         'theme',
     ],
-    async migration(data, applyToCurrentInstance) {
+    async migration(data, place) {
         const migratedAt = Date.now();
+        // only the storage is given a key it does not hold (docs/DESIGN-DATA.md §4)
+        const isStorage = place === Constants.DATA_PLACE.STORAGE;
+
+        // every key of the format 6 the storage lacks gets its 6.0 value (docs/DESIGN-DATA.md §4); the values are frozen
+        // here: the live ones of a new install will drift in future versions
+        const format6Values = {
+            groups: [],
+
+            defaultGroupProps: {},
+
+            closePopupAfterChangeGroup: true,
+            closePopupAfterSelectTab: false,
+            openGroupAfterChange: false,
+            showArchivedGroups: true,
+            alwaysAskNewGroupName: true,
+            createNewGroupWhenOpenNewWindow: false,
+            cloneSubGroupsWhenMovingTabs: false,
+            openManageGroupsInTab: true,
+            showConfirmDialogBeforeGroupArchiving: true,
+            showConfirmDialogBeforeGroupDelete: true,
+            showNotificationAfterGroupDelete: true,
+            showContextMenuOnTabs: true,
+            showContextMenuOnLinks: true,
+            defaultBookmarksParent: 'toolbar_____',
+            showExtendGroupsPopupWithActiveTabs: false,
+            showTabsWithThumbnailsInManageGroups: false,
+            fullPopupWidth: false,
+            temporaryContainerTitle: browser.i18n.getMessage('temporaryContainerTitle'),
+
+            contextMenuTab: [
+                'open-in-new-window',
+                'reload',
+                'discard',
+                'remove',
+                'update-thumbnail',
+                'set-group-icon',
+                'move-tab-to-group',
+            ],
+            contextMenuGroup: [
+                'open-in-new-window',
+                'sort-asc',
+                'sort-desc',
+                'discard',
+                'discard-other',
+                'export-to-bookmarks',
+                'unload',
+                'archive',
+                'rename',
+                'reload-all-tabs',
+            ],
+
+            autoBackupEnable: true,
+            autoBackupIntervalKey: 'days',
+            autoBackupIntervalValue: 1,
+            autoBackupLocation: 'downloads',
+            autoBackupFilePath: 'STG-backups-FF-{ff-version}/STG-backup {date-full} {time-short}',
+            autoBackupIncludeTabThumbnails: true,
+            autoBackupIncludeTabFavIcons: true,
+
+            syncEnable: true,
+            syncOptionsLocation: Constants.IS_AVAILABLE_SYNC_STORAGE ? 'ff-sync' : 'local',
+            syncIntervalKey: 'days',
+            syncIntervalValue: 1,
+            syncTabFavIcons: false,
+
+            colorScheme: 'auto',
+
+            browserSettings: {},
+
+            hotkeys: [
+                {
+                    value: `${Constants.IS_MAC ? 'Mac' : ''}Ctrl+Backquote`,
+                    action: 'load-next-group',
+                    groupId: null,
+                }, {
+                    value: `${Constants.IS_MAC ? 'Mac' : ''}Ctrl+Shift+Backquote`,
+                    action: 'load-prev-group',
+                    groupId: null,
+                },
+            ],
+        };
+
+        if (isStorage) {
+            for (const key in format6Values) {
+                if (!Object.hasOwn(data, key)) {
+                    data[key] = structuredClone(format6Values[key]);
+                }
+            }
+        }
 
         // options, by data shape
 
@@ -70,7 +160,6 @@ export default [{
         }
 
         // hotkeys, by data shape
-        data.hotkeys ??= [];
 
         const keysMap = new Map([
             [110, 'Decimal'],
@@ -96,7 +185,7 @@ export default [{
             return keysMap.get(keyCode) || keysMap.get(key) || key?.toUpperCase();
         }
 
-        for (const hotkey of data.hotkeys) {
+        for (const hotkey of data.hotkeys ?? []) {
             if (typeof hotkey.action === 'object' && hotkey.action !== null) {
                 if (hotkey.action.groupId) {
                     hotkey.groupId = hotkey.action.groupId;
@@ -223,9 +312,13 @@ export default [{
                 delete group.moveNewTabsToThisGroupByRegExp;
             }
 
-            group.iconViewType ??= 'main-squares';
+            if (Object.hasOwn(group, 'iconViewType')) {
+                group.iconViewType ??= 'main-squares';
+            }
 
-            group.catchTabContainers ??= [];
+            if (Object.hasOwn(group, 'catchTabContainers')) {
+                group.catchTabContainers ??= [];
+            }
 
             if (Object.hasOwn(group, 'ifNotDefaultContainerReOpenInNew')) {
                 group.ifDifferentContainerReOpen = group.ifNotDefaultContainerReOpenInNew;
@@ -233,11 +326,18 @@ export default [{
             }
 
             if (!group.newTabContainer) {
-                group.newTabContainer = Constants.DEFAULT_COOKIE_STORE_ID;
-                group.ifDifferentContainerReOpen = false;
+                if (Object.hasOwn(group, 'newTabContainer')) {
+                    group.newTabContainer = Constants.DEFAULT_COOKIE_STORE_ID;
+                }
+
+                if (Object.hasOwn(group, 'ifDifferentContainerReOpen')) {
+                    group.ifDifferentContainerReOpen = false;
+                }
             }
 
-            group.excludeContainersForReOpen ??= [];
+            if (Object.hasOwn(group, 'excludeContainersForReOpen')) {
+                group.excludeContainersForReOpen ??= [];
+            }
 
             if (Object.hasOwn(group, 'isMain') || Object.hasOwn(group, 'moveToMainIfNotInCatchTabRules')) {
                 group.moveToGroupIfNoneCatchTabRules = (group.moveToMainIfNotInCatchTabRules && mainGroupId) ? mainGroupId : null;
@@ -245,17 +345,18 @@ export default [{
                 delete group.moveToMainIfNotInCatchTabRules;
             }
 
-            if (!Object.hasOwn(group, 'discardTabsAfterHide')) {
+            // before 5.1 these three were common settings: a group gets them when the data holds the setting
+            if (!Object.hasOwn(group, 'discardTabsAfterHide') && Object.hasOwn(data, 'discardTabsAfterHide')) {
                 group.discardTabsAfterHide = !!data.discardTabsAfterHide && !group.dontDiscardTabsAfterHideThisGroup;
             }
 
             delete group.dontDiscardTabsAfterHideThisGroup;
 
-            if (!Object.hasOwn(group, 'discardExcludeAudioTabs')) {
+            if (!Object.hasOwn(group, 'discardExcludeAudioTabs') && Object.hasOwn(data, 'discardAfterHideExcludeAudioTabs')) {
                 group.discardExcludeAudioTabs = !!group.discardTabsAfterHide && !!data.discardAfterHideExcludeAudioTabs;
             }
 
-            if (!Object.hasOwn(group, 'prependTitleToWindow')) {
+            if (!Object.hasOwn(group, 'prependTitleToWindow') && Object.hasOwn(data, 'prependGroupTitleToWindowTitle')) {
                 group.prependTitleToWindow = !!data.prependGroupTitleToWindowTitle;
             }
 
@@ -300,9 +401,11 @@ export default [{
 
             migrateTabUrls(group.tabs);
 
-            for (const key in exampleGroup) {
-                if (!Object.hasOwn(group, key)) {
-                    group[key] = structuredClone(exampleGroup[key]);
+            if (isStorage) {
+                for (const key in exampleGroup) {
+                    if (!Object.hasOwn(group, key)) {
+                        group[key] = structuredClone(exampleGroup[key]);
+                    }
                 }
             }
         }
@@ -315,45 +418,58 @@ export default [{
         migrateTabUrls(data.pinnedTabs ?? []);
 
         // defaultGroupProps, by data shape
-        data.defaultGroupProps ??= {};
 
-        renameAutoMoveProps(data.defaultGroupProps);
+        // before 5.1 the default group was kept by these settings
+        const hasOldDefaultGroupKeys = [
+            'defaultGroupIconViewType',
+            'defaultGroupIconColor',
+            'discardTabsAfterHide',
+            'discardAfterHideExcludeAudioTabs',
+            'prependGroupTitleToWindowTitle',
+            'autoBackupGroupsToBookmarks',
+        ].some(key => Object.hasOwn(data, key));
 
-        if (data.defaultGroupIconViewType && data.defaultGroupIconViewType !== 'main-squares') {
-            data.defaultGroupProps.iconViewType ??= data.defaultGroupIconViewType;
+        if (!Object.hasOwn(data, 'defaultGroupProps') && hasOldDefaultGroupKeys) {
+            data.defaultGroupProps = {};
         }
 
-        if (data.defaultGroupIconColor) {
-            data.defaultGroupProps.iconColor ??= data.defaultGroupIconColor;
-        }
+        if (Object.hasOwn(data, 'defaultGroupProps')) {
+            renameAutoMoveProps(data.defaultGroupProps);
 
-        if (data.discardTabsAfterHide) {
-            data.defaultGroupProps.discardTabsAfterHide ??= true;
-
-            if (data.discardAfterHideExcludeAudioTabs) {
-                data.defaultGroupProps.discardExcludeAudioTabs ??= true;
+            if (data.defaultGroupIconViewType && data.defaultGroupIconViewType !== 'main-squares') {
+                data.defaultGroupProps.iconViewType ??= data.defaultGroupIconViewType;
             }
+
+            if (data.defaultGroupIconColor) {
+                data.defaultGroupProps.iconColor ??= data.defaultGroupIconColor;
+            }
+
+            if (data.discardTabsAfterHide) {
+                data.defaultGroupProps.discardTabsAfterHide ??= true;
+
+                if (data.discardAfterHideExcludeAudioTabs) {
+                    data.defaultGroupProps.discardExcludeAudioTabs ??= true;
+                }
+            }
+
+            if (data.prependGroupTitleToWindowTitle) {
+                data.defaultGroupProps.prependTitleToWindow ??= true;
+            }
+
+            if (data.autoBackupGroupsToBookmarks) {
+                data.defaultGroupProps.exportToBookmarksWhenAutoBackup ??= true;
+            }
+
+            delete data.defaultGroupProps.leaveBookmarksOfClosedTabs;
+
+            if (data.defaultGroupProps.exportToBookmarksWhenAutoBackup !== undefined) {
+                data.defaultGroupProps.exportToBookmarks = data.defaultGroupProps.exportToBookmarksWhenAutoBackup;
+            }
+
+            delete data.defaultGroupProps.exportToBookmarksWhenAutoBackup;
         }
 
-        if (data.prependGroupTitleToWindowTitle) {
-            data.defaultGroupProps.prependTitleToWindow ??= true;
-        }
-
-        if (data.autoBackupGroupsToBookmarks) {
-            data.defaultGroupProps.exportToBookmarksWhenAutoBackup ??= true;
-        }
-
-        delete data.defaultGroupProps.leaveBookmarksOfClosedTabs;
-
-        if (data.defaultGroupProps.exportToBookmarksWhenAutoBackup !== undefined) {
-            data.defaultGroupProps.exportToBookmarks = data.defaultGroupProps.exportToBookmarksWhenAutoBackup;
-        }
-
-        delete data.defaultGroupProps.exportToBookmarksWhenAutoBackup;
-
-        data.browserSettings ??= {};
-
-        if (applyToCurrentInstance) {
+        if (isStorage) {
             // the key is consumed here; a repeated run after a crash must not force false
             if (localStorage.showArchivedGroupsInPopup !== undefined) {
                 data.showArchivedGroups = localStorage.showArchivedGroupsInPopup === '1';
@@ -419,12 +535,13 @@ export default [{
         const groupIdsMap = new Map;
 
         async function createGroupUUID(group) {
+            // the same id in every place: a backup file and the cloud lack the keys the storage has been given by now
             const similarityData = [
-                'title',
-                'iconUrl',
-                'iconColor',
-                'iconViewType',
-            ].map(key => group[key]);
+                group.title,
+                group.iconUrl ?? null,
+                group.iconColor,
+                group.iconViewType ?? 'main-squares',
+            ];
 
             let newGroupId = await Utils.dataToUUIDv8(similarityData);
 
@@ -452,14 +569,16 @@ export default [{
                 group.id = newGroupId;
             }
 
-            // only after the id: a random color inside the similarity data would break
-            // the deterministic id on a repeated run
-            if (group.iconColor === undefined || group.iconColor === 'undefined') { // fix missed group icons :)
-                group.iconColor = Utils.randomColor();
-            }
+            if (isStorage || Object.hasOwn(group, 'iconColor')) {
+                // only after the id: a random color inside the similarity data would break
+                // the deterministic id on a repeated run
+                if (group.iconColor === undefined || group.iconColor === 'undefined') { // fix missed group icons :)
+                    group.iconColor = Utils.randomColor();
+                }
 
-            if (!group.iconColor?.trim()) {
-                group.iconColor = 'transparent';
+                if (!group.iconColor?.trim()) {
+                    group.iconColor = 'transparent';
+                }
             }
         }
 
@@ -477,15 +596,17 @@ export default [{
             }
         }
 
-        if (data.defaultGroupProps.moveToGroupIfNoneCatchTabRules) {
-            data.defaultGroupProps.moveToGroupIfNoneCatchTabRules = getNewGroupId(data.defaultGroupProps.moveToGroupIfNoneCatchTabRules);
+        if (Object.hasOwn(data, 'defaultGroupProps')) {
+            if (data.defaultGroupProps.moveToGroupIfNoneCatchTabRules) {
+                data.defaultGroupProps.moveToGroupIfNoneCatchTabRules = getNewGroupId(data.defaultGroupProps.moveToGroupIfNoneCatchTabRules);
+            }
+
+            if (!data.defaultGroupProps.moveToGroupIfNoneCatchTabRules) {
+                delete data.defaultGroupProps.moveToGroupIfNoneCatchTabRules;
+            }
         }
 
-        if (!data.defaultGroupProps.moveToGroupIfNoneCatchTabRules) {
-            delete data.defaultGroupProps.moveToGroupIfNoneCatchTabRules;
-        }
-
-        for (const hotkey of data.hotkeys) {
+        for (const hotkey of data.hotkeys ?? []) {
             hotkey.groupId = getNewGroupId(hotkey.groupId);
         }
 
@@ -499,17 +620,13 @@ export default [{
 
             data.tabsToRestore = Windows.rebuildTabsToRestore(data.tabsToRestore, tab => tab.groupId);
 
+            // gone from the data, so from the storage too (docs/DESIGN-DATA.md §4)
             if (!data.tabsToRestore.length) {
                 delete data.tabsToRestore;
-
-                if (applyToCurrentInstance) {
-                    // the pre-6 storage key must go away too - migrate() collects the list after this entry runs
-                    this.remove.push('tabsToRestore');
-                }
             }
         }
 
-        if (applyToCurrentInstance) {
+        if (isStorage) {
             // pre-4.0 model: tabs of not loaded groups exist only in the saved data - adopt the
             // live tabs and create the missing ones, otherwise the commit strips them away forever
             if (data.groups.some(group => !group.isArchive && group.tabs.length)) {

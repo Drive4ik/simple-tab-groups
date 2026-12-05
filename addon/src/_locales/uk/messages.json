@@ -749,6 +749,10 @@
         "message": "Відновлення з резервної копії успішно!",
         "description": "Backup successfully restored"
     },
+    "invalidBackupFile": {
+        "message": "Це неправильна резервна копія!",
+        "description": "The file picked for a restore is not a backup of the add-on"
+    },
     "loading": {
         "message": "Завантаження, будь ласка, почекайте...",
         "description": "Loading, please wait..."

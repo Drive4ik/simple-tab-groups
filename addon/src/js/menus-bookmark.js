@@ -1,5 +1,4 @@
 
-import Listeners from '/js/listeners.js?storage.local.onChanged';
 import * as Constants from '/js/constants.js';
 import * as Menus from '/js/menus.js';
 import * as Bookmarks from '/js/bookmarks.js';
@@ -7,7 +6,7 @@ import * as Containers from '/js/containers.js';
 import * as Tabs from '/js/tabs.js';
 import * as Groups from '/js/groups.js';
 import * as Operations from '/js/operations.js';
-import * as Storage from '/js/storage.js';
+import * as Settings from '/js/settings.js';
 import * as Browser from '/js/browser.js';
 import * as Permissions from '/js/permissions.js';
 import Notification from '/js/notification.js';
@@ -16,7 +15,6 @@ import Lang from '/js/lang.js';
 
 const CONTEXT = Menus.ContextType.BOOKMARK;
 const PARENT_ID = CONTEXT;
-const SETTING_KEYS = ['showArchivedGroups'];
 const EXPORT_ALL_GROUPS_ID = 'exportAllGroups';
 
 const MODULE_NAME = 'menus-bookmark';
@@ -60,7 +58,6 @@ export async function remove(withExtra = true) {
 }
 
 async function createMenus() {
-    const settings = await loadSettings();
     const {groups} = await Groups.load();
 
     await Menus.create({
@@ -70,7 +67,7 @@ async function createMenus() {
     });
 
     for (const group of groups) {
-        const groupProperties = await Groups.getMenuProperties(group, CONTEXT, settings);
+        const groupProperties = await Groups.getMenuProperties(group, CONTEXT);
 
         await Menus.create({
             ...groupProperties,
@@ -100,15 +97,14 @@ async function removeMenus() {
     await Menus.remove(PARENT_ID);
 }
 
-export async function updateGroup(group, settings = null, hasPermission = null) {
+export async function updateGroup(group, hasPermission = null) {
     hasPermission ??= await Bookmarks.hasPermission();
 
     if (!hasPermission) {
         return;
     }
 
-    settings ??= await loadSettings();
-    const groupProperties = await Groups.getMenuProperties(group, CONTEXT, settings);
+    const groupProperties = await Groups.getMenuProperties(group, CONTEXT);
     await Menus.update(groupProperties.id, groupProperties);
 }
 
@@ -145,13 +141,13 @@ export async function groupsUpdated(groups) {
 export function addListeners() {
     Permissions.onAdded.add(onPermissionsChanged, {waitListener: false});
     Permissions.onRemoved.add(onPermissionsChanged, {waitListener: false});
-    Listeners.storage.local.onChanged.add(onStorageChanged, {waitListener: false});
+    Settings.on('changed.showArchivedGroups', onShowArchivedGroupsChanged);
 }
 
 export function removeListeners() {
     Permissions.onAdded.remove(onPermissionsChanged);
     Permissions.onRemoved.remove(onPermissionsChanged);
-    Listeners.storage.local.onChanged.remove(onStorageChanged);
+    Settings.off(onShowArchivedGroupsChanged);
 }
 
 async function onPermissionsChanged(permissions) {
@@ -173,24 +169,21 @@ async function onPermissionsChanged(permissions) {
     }
 }
 
-async function onStorageChanged(changes) {
-    if (Storage.isChangedKey('showArchivedGroups', changes, Boolean)) {
-        using transaction = await Menus.transaction('bookmark-settings-changed');
+async function onShowArchivedGroupsChanged() {
+    using transaction = await Menus.transaction('bookmark-settings-changed');
 
-        const hasPermission = await Bookmarks.hasPermission();
+    const hasPermission = await Bookmarks.hasPermission();
 
-        if (!hasPermission) {
-            return;
-        }
+    if (!hasPermission) {
+        return;
+    }
 
-        logger.log('onStorageChanged showArchivedGroups, updating groups menus...');
+    logger.log('onShowArchivedGroupsChanged, updating groups menus...');
 
-        const settings = await loadSettings();
-        const {groups} = await Groups.load();
+    const {groups} = await Groups.load();
 
-        for (const group of groups) {
-            await updateGroup(group, settings, true);
-        }
+    for (const group of groups) {
+        await updateGroup(group, true);
     }
 }
 
@@ -357,9 +350,4 @@ export async function exportAllGroups() {
     await Bookmarks.exportGroups(groups);
     await Browser.actionLoading(false);
     // Notification('allGroupsExported'); // ? maybe not needed anymore
-}
-
-// helpers
-async function loadSettings() {
-    return Storage.get(SETTING_KEYS);
 }

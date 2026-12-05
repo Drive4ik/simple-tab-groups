@@ -1,0 +1,901 @@
+// The spec `addon-data`: what the data of the add-on consists of, who creates it, how the data of an older format is
+// brought to the format of the add-on, and what a restore of a backup writes. A test is named by its scenario; the
+// scenario with the table has a test per row of the table; the tests that stand on no scenario are the last groups.
+
+import {describe, test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+
+import {launch} from '../../browser-stub/browser-stub.js?addonRoot=../addon/src/';
+import {loadFreshData} from './fresh-data-prop.js';
+import {serveGithubGist} from './github-gist-prop.js';
+import {OLD_VERSIONS, loadOldData, loadSettingsNotHeld} from './old-data-prop.js';
+
+const MANIFEST = JSON.parse(readFileSync(new URL('../src/manifest.json', import.meta.url), 'utf8'));
+const MESSAGES = JSON.parse(readFileSync(new URL('../src/_locales/en/messages.json', import.meta.url), 'utf8'));
+const ADDON_MAJOR = Number.parseInt(MANIFEST.version, 10);
+
+const OPTIONS_PAGE = '/options/options.html';
+const GIST_TOKEN = 'the-token-of-the-gist';
+
+// the background of the add-on, loaded and through with its start: the start has passed or has stopped
+async function startBackground(profile) {
+    const background = profile.addon.background();
+
+    await background.import('/background.js');
+    await profile.settled();
+
+    return background;
+}
+
+// the add-on after its start on a storage that holds `stored`
+async function startAddon(t, stored = {}) {
+    const profile = launch(t, {storage: {local: stored}});
+
+    return {profile, background: await startBackground(profile)};
+}
+
+// the add-on works once its start has finished: the mark the background keeps of it (docs/DESIGN-SETTINGS.md §8)
+const isAddonWorking = profile => profile.addon.localStorage['Background/inited'] === 'true';
+
+// the debug mode the logger turns on for an error prints the error and the lines after it, which the test does not show
+function muteConsole(t) {
+    for (const level of ['error', 'info', 'log']) {
+        t.mock.method(console, level, () => {});
+    }
+}
+
+// the keys of the data: `version`, `groups` and the key of every setting
+async function loadDataKeys(context) {
+    const {KEYS} = await context.import('/js/settings.js');
+
+    return ['version', 'groups', ...KEYS];
+}
+
+// the keys of the data the add-on wrote into the storage, the first `writesToSkip` writes of the profile left out
+function writtenDataKeys(profile, dataKeys, writesToSkip = 0) {
+    const writtenKeys = profile.calls('storage.local.set').slice(writesToSkip).flatMap(call => Object.keys(call.args[0]));
+
+    return writtenKeys.filter(key => dataKeys.includes(key));
+}
+
+// the scene of "What each place carries": the add-on has started on an empty storage, the user has set the sync up on
+// the options page, saved a backup and made the first sync. GitHub is the gist of the prop
+async function startAddonWithBackupAndSync(t) {
+    // a pinned tab: a backup carries the pinned tabs there are
+    const profile = launch(t, {windows: [{tabs: [{url: 'https://example.com/', pinned: true}, {}]}]});
+    const page = profile.addon.open(OPTIONS_PAGE); // before the start: the add-on meets its tab as it reads the tabs
+    const background = await startBackground(profile);
+
+    const Constants = await background.import('/js/constants.js');
+    const PageSettings = await page.import('/js/settings.js');
+    const PageStorage = await page.import('/js/storage.js');
+    const PageMessages = await page.import('/js/messages.js');
+    const {postMessage, sendMessageModule} = PageMessages.connectToBackground('addon-data.test', []);
+    const gist = serveGithubGist(profile, {fileName: Constants.DEFAULT_SYNC_OPTIONS.githubGistFileName, token: GIST_TOKEN});
+
+    // the block of the sync of the page: the place of the options of the sync, then the token and the file name in it
+    await PageSettings.save({syncOptionsLocation: Constants.SYNC_STORAGE_LOCAL});
+    await PageStorage.set({...Constants.DEFAULT_SYNC_OPTIONS, githubGistToken: GIST_TOKEN});
+
+    // the export button of the page. No answer is waited for: it comes after the Save As dialog
+    postMessage('create-backup', {includeFavIconUrl: false, includeThumbnail: false});
+    await profile.settled();
+    profile.user.answerSaveAs(true);
+    await profile.settled();
+
+    const syncResult = await sendMessageModule('BG.cloudSync', {});
+    await profile.settled();
+
+    assert.equal(syncResult.ok, true, syncResult.error?.message);
+
+    const [backupFile] = profile.downloadedFiles.values();
+
+    return {
+        dataKeys: await loadDataKeys(background),
+        localOnlySettingKeys: Constants.LOCAL_ONLY_OPTION_KEYS,
+        stored: await background.browser.storage.local.get(),
+        cloud: gist.read(),
+        backup: JSON.parse(await backupFile.text()),
+    };
+}
+
+describe('The data of the add-on holds every key of its format', () => {
+    test('What each place carries: the storage', async t => {
+        const {dataKeys, stored} = await startAddonWithBackupAndSync(t);
+
+        assert.deepEqual(Object.keys(stored).toSorted(), [...dataKeys, 'githubGistToken', 'githubGistFileName'].toSorted());
+    });
+
+    test('What each place carries: the cloud', async t => {
+        const {dataKeys, localOnlySettingKeys, cloud} = await startAddonWithBackupAndSync(t);
+        const cloudDataKeys = dataKeys.filter(key => !localOnlySettingKeys.includes(key));
+
+        assert.deepEqual(Object.keys(cloud).toSorted(), [...cloudDataKeys, 'containers'].toSorted());
+    });
+
+    test('What each place carries: a backup file', async t => {
+        const {dataKeys, backup} = await startAddonWithBackupAndSync(t);
+
+        assert.deepEqual(Object.keys(backup).toSorted(), [...dataKeys, 'containers', 'pinnedTabs'].toSorted());
+    });
+
+    test('A setting nobody has changed', async t => {
+        const {background} = await startAddon(t);
+        const {DEFAULT_OPTIONS} = await background.import('/js/constants.js');
+        const {KEYS} = await background.import('/js/settings.js');
+
+        assert.deepEqual(await background.browser.storage.local.get(KEYS), Object.fromEntries(KEYS.map(key => [key, DEFAULT_OPTIONS[key]])));
+    });
+});
+
+describe('A new install creates the whole data', () => {
+    test('The first start', async t => {
+        const {profile, background} = await startAddon(t);
+        const dataKeys = await loadDataKeys(background);
+        const writes = profile.calls('storage.local.set').map(call => call.args[0]);
+
+        assert.equal(writes.length, 1);
+        assert.deepEqual(Object.keys(writes[0]).toSorted(), dataKeys.toSorted());
+        assert.deepEqual([writes[0].version, writes[0].groups], [MANIFEST.version, []]);
+        assert.equal(isAddonWorking(profile), true);
+    });
+
+    test('The next start', async t => {
+        const {profile, background} = await startAddon(t);
+        const dataKeys = await loadDataKeys(background);
+        const writesOfFirstStart = profile.calls('storage.local.set').length;
+
+        await profile.restart();
+        await startBackground(profile);
+
+        assert.equal(isAddonWorking(profile), true);
+        assert.deepEqual(writtenDataKeys(profile, dataKeys, writesOfFirstStart), []);
+    });
+});
+
+describe('Data of an older format is migrated at the start and saved in one write', () => {
+    // `theme` is a key of the format 5: the format of the add-on keeps the color scheme under `colorScheme`
+    test('Data of an older major', async t => {
+        const {profile, background} = await startAddon(t, {version: '5.3', groups: [], theme: 'dark'});
+        const dataKeys = await loadDataKeys(background);
+        const stored = await background.browser.storage.local.get();
+        const changesOfStorage = profile.calls().filter(call => ['storage.local.set', 'storage.local.remove'].includes(call.name));
+
+        assert.deepEqual(Object.keys(stored).toSorted(), dataKeys.toSorted());
+        assert.deepEqual([stored.version, stored.colorScheme], [MANIFEST.version, 'dark']);
+        // one write of the whole data, and only after it the key the migration retired leaves the storage
+        assert.deepEqual(changesOfStorage.map(call => [call.name, call.args[0]]), [['storage.local.set', stored], ['storage.local.remove', ['theme']]]);
+    });
+
+    test('Data without a version', async t => {
+        const {background} = await startAddon(t, {groups: [], theme: 'dark'});
+
+        assert.deepEqual(await background.browser.storage.local.get(['version', 'colorScheme']), {version: MANIFEST.version, colorScheme: 'dark'});
+    });
+
+    test('Data without a version and without groups', async t => {
+        const {profile, background} = await startAddon(t, {closePopupAfterChangeGroup: false});
+
+        assert.equal(isAddonWorking(profile), true);
+        assert.deepEqual(
+            await background.browser.storage.local.get(['version', 'groups', 'closePopupAfterChangeGroup']),
+            {version: MANIFEST.version, groups: [], closePopupAfterChangeGroup: false}
+        );
+    });
+
+    test("Data of the add-on's format", async t => {
+        const version = `${ADDON_MAJOR}.7`; // the same major, another minor
+        const {profile, background} = await startAddon(t, {...await loadFreshData(t), version});
+
+        assert.equal(isAddonWorking(profile), true);
+        assert.deepEqual(writtenDataKeys(profile, await loadDataKeys(background)), []);
+        assert.deepEqual(await background.browser.storage.local.get('version'), {version});
+    });
+
+    test('Data newer than the add-on', async t => {
+        const stored = {...await loadFreshData(t), version: `${ADDON_MAJOR + 1}.0`};
+        const {profile, background} = await startAddon(t, stored);
+        const notifications = Object.values(await background.browser.notifications.getAll());
+
+        assert.equal(isAddonWorking(profile), false);
+        assert.deepEqual(notifications.map(notification => notification.message), [MESSAGES.updateAddonToLatestVersion.message]);
+        assert.deepEqual(await background.browser.storage.local.get(), stored);
+    });
+
+    // `theme` is a key the migration makes of `enableDarkTheme` on its way to `colorScheme`, and retires itself
+    test('A key the migration made and retired', async t => {
+        const {background} = await startAddon(t, {version: '4.7', groups: [], enableDarkTheme: true});
+        const stored = await background.browser.storage.local.get();
+
+        assert.equal(stored.colorScheme, 'dark');
+        assert.deepEqual([Object.hasOwn(stored, 'enableDarkTheme'), Object.hasOwn(stored, 'theme')], [false, false]);
+    });
+});
+
+describe('A key of the data is added only by a migration', () => {
+    test('Old data without a setting', async t => {
+        const {background} = await startAddon(t, {version: '5.3', groups: [], closePopupAfterChangeGroup: true});
+        const {syncEnable} = await loadFreshData(t);
+
+        assert.deepEqual(await background.browser.storage.local.get('syncEnable'), {syncEnable});
+    });
+
+    test('Old data without groups', async t => {
+        const {profile, background} = await startAddon(t, {version: '5.3', closePopupAfterChangeGroup: false});
+
+        assert.equal(isAddonWorking(profile), true);
+        assert.deepEqual(
+            await background.browser.storage.local.get(['version', 'groups', 'closePopupAfterChangeGroup']),
+            {version: MANIFEST.version, groups: [], closePopupAfterChangeGroup: false}
+        );
+    });
+
+    test('Old data with nothing but groups', async t => {
+        const {background} = await startAddon(t, {version: '5.3', groups: []});
+
+        assert.deepEqual(Object.keys(await background.browser.storage.local.get()).toSorted(), Object.keys(await loadFreshData(t)).toSorted());
+    });
+
+    test('A value of the user survives', async t => {
+        const {background} = await startAddon(t, {version: '5.3', groups: [], closePopupAfterChangeGroup: false});
+
+        assert.deepEqual(await background.browser.storage.local.get('closePopupAfterChangeGroup'), {closePopupAfterChangeGroup: false});
+    });
+
+    for (const version of OLD_VERSIONS) {
+        test(`The data of a released version: ${version}`, async t => {
+            const {profile, background} = await startAddon(t, loadOldData(version));
+
+            assert.equal(isAddonWorking(profile), true);
+            assert.deepEqual(Object.keys(await background.browser.storage.local.get()).toSorted(), (await loadDataKeys(background)).toSorted());
+        });
+    }
+
+    for (const version of OLD_VERSIONS) {
+        test(`A group of old data: ${version}`, async t => {
+            const {background} = await startAddon(t, loadOldData(version));
+            const Groups = await background.import('/js/groups.js');
+            const {groups: [group]} = await background.browser.storage.local.get('groups');
+
+            assert.deepEqual(Object.keys(group).toSorted(), Object.keys(Groups.create(Groups.createId(), 'Group')).toSorted());
+        });
+    }
+});
+
+describe('Incomplete data stops the start', () => {
+    // the add-on after its start on the data of a new install without the key `absentKey`
+    async function startAddonWithoutKey(t, absentKey) {
+        const {[absentKey]: absentValue, ...stored} = await loadFreshData(t);
+
+        muteConsole(t);
+
+        const {profile, background} = await startAddon(t, stored);
+        const {Errors} = await background.import('/js/logger.js');
+
+        assert.equal(isAddonWorking(profile), false);
+        assert.deepEqual(await background.browser.storage.local.get(), stored);
+        assert.deepEqual(profile.calls('storage.local.set'), []);
+
+        return Errors.get();
+    }
+
+    test('A setting is absent', async t => {
+        const savedErrors = await startAddonWithoutKey(t, 'showArchivedGroups');
+
+        assert.match(JSON.stringify(savedErrors), /showArchivedGroups/);
+    });
+
+    test('The groups are absent', async t => {
+        await startAddonWithoutKey(t, 'groups');
+    });
+});
+
+// the add-on at work with the options page open, as the user restores a backup on it; `stored` is what its storage held
+// at the start, an empty one is a new install. `restoreBackup` is the call the restore dialog of the page makes: it
+// waits until the restore has ended, with a reload of the add-on, and no background is open after it
+async function startAddonWithOptionsPage(t, stored = {}) {
+    const profile = launch(t, {storage: {local: stored}});
+    const page = profile.addon.open(OPTIONS_PAGE); // before the start: the add-on meets its tab as it reads the tabs
+    const background = await startBackground(profile);
+    const PageMessages = await page.import('/js/messages.js');
+    const {sendMessageModule} = PageMessages.connectToBackground('addon-data.test', []);
+
+    async function restoreBackup(backup, clearAddonData) {
+        sendMessageModule('BG.restoreBackup', backup, clearAddonData); // no answer comes: the add-on reloads
+        await profile.settled();
+    }
+
+    // a picked backup file as the page restores it: migrated as a file, its settings and hotkeys ticked in the dialog,
+    // and its groups too unless `withGroups` is false
+    async function restoreBackupFile(file, clearAddonData, withGroups = true) {
+        const {default: migrate} = await page.import('/js/migration.js');
+        const {DATA_PLACE, ALL_OPTION_KEYS} = await page.import('/js/constants.js');
+        const {data, error} = await migrate(structuredClone(file), DATA_PLACE.FILE);
+
+        assert.equal(error, null);
+
+        const chosenKeys = Object.keys(data).filter(key => ALL_OPTION_KEYS.includes(key));
+
+        const chosen = {groups: withGroups ? data.groups : [], ...Object.fromEntries(chosenKeys.map(key => [key, data[key]]))};
+
+        await restoreBackup(structuredClone(chosen), clearAddonData);
+    }
+
+    return {profile, background, restoreBackup, restoreBackupFile};
+}
+
+const GROUP_OF_BACKUP = {id: 'the-group-of-the-backup', title: 'Restored', tabs: []};
+
+describe('A restore of a backup writes only keys of the data', () => {
+    test('A backup with a key that is not data', async t => {
+        const {profile, restoreBackup} = await startAddonWithOptionsPage(t);
+
+        // the restore dialog hands the groups over always, an empty list when none is chosen
+        await restoreBackup({groups: [], colorScheme: 'dark', testKey: true}, false);
+
+        const stored = profile.snapshot().storage.local;
+
+        assert.equal(stored.colorScheme, 'dark');
+        assert.equal(Object.hasOwn(stored, 'testKey'), false);
+    });
+
+    test('A restore without the clearing', async t => {
+        const version = `${ADDON_MAJOR}.7`; // the same major, another minor: the restore does not put the version of the add-on in its place
+        const {profile, restoreBackup} = await startAddonWithOptionsPage(t, {...await loadFreshData(t), version, fullPopupWidth: true});
+        const {groups: groupsBefore, colorScheme: colorSchemeBefore, ...otherKeysBefore} = profile.snapshot().storage.local;
+
+        await restoreBackup({groups: [structuredClone(GROUP_OF_BACKUP)], colorScheme: 'dark'}, false);
+
+        const {groups, colorScheme, ...otherKeys} = profile.snapshot().storage.local;
+
+        assert.deepEqual([colorSchemeBefore, colorScheme], ['auto', 'dark']);
+        assert.deepEqual(groups.map(group => group.id), [GROUP_OF_BACKUP.id]);
+        assert.deepEqual([otherKeys.fullPopupWidth, otherKeys.version], [true, version]);
+        // every other key of the storage is as it was, and the restore did not write it
+        assert.deepEqual(otherKeys, otherKeysBefore);
+        assert.deepEqual(Object.keys(profile.calls('storage.local.set').at(-1).args[0]).toSorted(), ['colorScheme', 'groups']);
+    });
+});
+
+describe('A restore with the clearing leaves the whole data', () => {
+    test('The storage after a restore with the clearing', async t => {
+        // a setting and a version the clearing takes away
+        const {profile, background, restoreBackup} = await startAddonWithOptionsPage(t, {...await loadFreshData(t), version: `${ADDON_MAJOR}.7`, fullPopupWidth: true});
+        const {DEFAULT_OPTIONS} = await background.import('/js/constants.js');
+        const {KEYS} = await background.import('/js/settings.js');
+        const defaultSettings = Object.fromEntries(KEYS.map(key => [key, DEFAULT_OPTIONS[key]]));
+
+        await restoreBackup({groups: [structuredClone(GROUP_OF_BACKUP)], colorScheme: 'dark'}, true);
+
+        const {version, groups, ...settings} = profile.snapshot().storage.local;
+
+        assert.equal(version, MANIFEST.version);
+        assert.deepEqual(groups.map(group => [group.id, group.title]), [[GROUP_OF_BACKUP.id, GROUP_OF_BACKUP.title]]);
+        assert.deepEqual(settings, {...defaultSettings, colorScheme: 'dark'});
+        assert.equal(profile.calls('storage.local.set').at(-1).args[0].version, MANIFEST.version); // in the one write of the restore
+    });
+
+    test('The next start after a restore with the clearing', async t => {
+        const {profile, restoreBackup} = await startAddonWithOptionsPage(t);
+
+        await restoreBackup({groups: [structuredClone(GROUP_OF_BACKUP)], colorScheme: 'dark'}, true);
+
+        const writesBeforeStart = profile.calls('storage.local.set').length;
+        const background = await startBackground(profile);
+
+        assert.equal(isAddonWorking(profile), true);
+        assert.deepEqual(writtenDataKeys(profile, await loadDataKeys(background), writesBeforeStart), []);
+    });
+
+    test('A backup without hotkeys', async t => {
+        const freshData = await loadFreshData(t);
+        const {profile, restoreBackup} = await startAddonWithOptionsPage(t, {...freshData, hotkeys: [{value: 'Ctrl+1', action: 'load-next-group', groupId: null}]});
+
+        await restoreBackup({groups: [structuredClone(GROUP_OF_BACKUP)]}, true);
+
+        assert.deepEqual(profile.snapshot().storage.local.hotkeys, freshData.hotkeys);
+    });
+});
+
+describe('A migration gives a backup file no key it did not hold', () => {
+    // the add-on at work on the data of a new install with `stored` over it, the options page open
+    async function startAddonOn(t, stored = {}) {
+        return startAddonWithOptionsPage(t, {...await loadFreshData(t), ...stored});
+    }
+
+    test('A setting the backup never held', async t => {
+        const version = '5.3.1';
+        const {profile, restoreBackupFile} = await startAddonOn(t, {showArchivedGroups: false, syncOptionsLocation: 'local'});
+        const settingsNotHeld = loadSettingsNotHeld(version);
+        const valuesOf = stored => settingsNotHeld.map(key => [key, stored[key]]);
+        const valuesBefore = valuesOf(profile.snapshot().storage.local);
+
+        await restoreBackupFile(loadOldData(version), false);
+
+        const stored = profile.snapshot().storage.local;
+
+        assert.deepEqual([stored.showArchivedGroups, stored.syncOptionsLocation], [false, 'local']);
+        assert.deepEqual(valuesOf(stored), valuesBefore); // and every other setting that version did not have
+    });
+
+    test('A setting the backup held', async t => {
+        const {profile, restoreBackupFile} = await startAddonOn(t, {closePopupAfterChangeGroup: true});
+
+        await restoreBackupFile({...loadOldData('5.3.1'), closePopupAfterChangeGroup: false}, false);
+
+        assert.equal(profile.snapshot().storage.local.closePopupAfterChangeGroup, false);
+    });
+
+    test('A setting the backup held under an older name: 5.3.1', async t => {
+        const {profile, restoreBackupFile} = await startAddonOn(t, {colorScheme: 'light'});
+
+        await restoreBackupFile({...loadOldData('5.3.1'), theme: 'dark'}, false);
+
+        assert.equal(profile.snapshot().storage.local.colorScheme, 'dark');
+    });
+
+    test('A setting the backup held under an older name: 5.0.2', async t => {
+        const {profile, restoreBackupFile} = await startAddonOn(t);
+        const backup = {...loadOldData('5.0.2'), defaultGroupIconColor: '#ff0000'};
+
+        assert.equal(Object.hasOwn(backup, 'defaultGroupProps'), false);
+
+        await restoreBackupFile(backup, false);
+
+        assert.equal(profile.snapshot().storage.local.defaultGroupProps.iconColor, '#ff0000');
+    });
+
+    test('A setting the backup held under an older name: 4.7', async t => {
+        const {profile, restoreBackupFile} = await startAddonOn(t, {colorScheme: 'light'});
+
+        await restoreBackupFile({...loadOldData('4.7'), enableDarkTheme: true}, false);
+
+        assert.equal(profile.snapshot().storage.local.colorScheme, 'dark');
+    });
+
+    test('A group of the backup lacks a key', async t => {
+        const {profile, restoreBackupFile} = await startAddonOn(t, {defaultGroupProps: {uploadToCloud: false}});
+        const backup = loadOldData('5.3.1');
+        const [groupOfBackup] = backup.groups;
+
+        assert.equal(Object.hasOwn(groupOfBackup, 'uploadToCloud'), false);
+
+        await restoreBackupFile(backup, false);
+
+        const restoredGroup = profile.snapshot().storage.local.groups.find(group => group.title === groupOfBackup.title);
+
+        assert.equal(restoredGroup.uploadToCloud, false);
+    });
+
+    test('A backup of an older format with the clearing', async t => {
+        const {showArchivedGroups, syncOptionsLocation} = await loadFreshData(t);
+        const localSettings = {showArchivedGroups: !showArchivedGroups, syncOptionsLocation: 'local'};
+        const {profile, restoreBackupFile} = await startAddonOn(t, localSettings);
+
+        assert.notEqual(localSettings.syncOptionsLocation, syncOptionsLocation);
+
+        await restoreBackupFile({...loadOldData('5.3.1'), closePopupAfterChangeGroup: false}, true);
+
+        const stored = profile.snapshot().storage.local;
+
+        assert.equal(stored.closePopupAfterChangeGroup, false);
+        assert.deepEqual([stored.showArchivedGroups, stored.syncOptionsLocation], [showArchivedGroups, syncOptionsLocation]);
+    });
+});
+
+describe('A restore keeps the parts of the default group the backup did not know', () => {
+    // the add-on at work with `localDefaultGroup`, then a backup of 5.3.1 with `backupDefaultGroup` is restored;
+    // gives the default group the storage holds after it. 5.3.1 had no `uploadToCloud`, and its groups have `iconColor`
+    async function restoreDefaultGroup(t, localDefaultGroup, backupDefaultGroup, clearAddonData, withGroups) {
+        const {profile, restoreBackupFile} = await startAddonWithOptionsPage(t, {...await loadFreshData(t), defaultGroupProps: localDefaultGroup});
+
+        await restoreBackupFile({...loadOldData('5.3.1'), defaultGroupProps: backupDefaultGroup}, clearAddonData, withGroups);
+
+        return profile.snapshot().storage.local.defaultGroupProps;
+    }
+
+    test('A key of the default group the backup did not know', async t => {
+        const defaultGroup = await restoreDefaultGroup(t, {uploadToCloud: false, iconColor: 'red'}, {iconColor: 'blue'}, false);
+
+        assert.deepEqual(defaultGroup, {uploadToCloud: false, iconColor: 'blue'});
+    });
+
+    test('A key of the default group the backup had at its default', async t => {
+        const defaultGroup = await restoreDefaultGroup(t, {uploadToCloud: false, iconColor: 'red'}, {}, false);
+
+        assert.deepEqual(defaultGroup, {uploadToCloud: false});
+    });
+
+    test('The default group when no group is restored', async t => {
+        const defaultGroup = await restoreDefaultGroup(t, {uploadToCloud: false, iconColor: 'red'}, {isSticky: true}, false, false);
+
+        assert.deepEqual(defaultGroup, {uploadToCloud: false, iconColor: 'red', isSticky: true});
+    });
+
+    test('The default group with the clearing', async t => {
+        const defaultGroup = await restoreDefaultGroup(t, {uploadToCloud: false}, {iconColor: 'blue'}, true);
+
+        assert.deepEqual(defaultGroup, {iconColor: 'blue'});
+    });
+});
+
+describe('The inside of a restore', () => {
+    for (const clearAddonData of [false, true]) {
+        test(`a backup of another profile names a container by an id this profile has not, ${clearAddonData ? 'with' : 'without'} the clearing: the default group names the container made for the group, by its id here`, async t => {
+            const {profile, background, restoreBackup} = await startAddonWithOptionsPage(t);
+            const idInBackup = 'firefox-container-99';
+            const containerIds = async () => (await background.browser.contextualIdentities.query({})).map(container => container.cookieStoreId);
+
+            assert.deepEqual(await containerIds(), []);
+
+            await restoreBackup({
+                groups: [{
+                    ...structuredClone(GROUP_OF_BACKUP),
+                    isArchive: true,
+                    newTabContainer: idInBackup,
+                    tabs: [{url: 'https://example.com/', title: 'Example', cookieStoreId: idInBackup}],
+                }],
+                defaultGroupProps: {newTabContainer: idInBackup, excludeContainersForReOpen: [idInBackup], isSticky: true},
+                containers: {[idInBackup]: {name: 'Work', icon: 'briefcase', color: 'orange', cookieStoreId: idInBackup}},
+            }, clearAddonData);
+
+            const {groups: [group], defaultGroupProps} = profile.snapshot().storage.local;
+
+            assert.notEqual(group.newTabContainer, idInBackup);
+            // and no key the backup did not have
+            assert.deepEqual(defaultGroupProps, {newTabContainer: group.newTabContainer, excludeContainersForReOpen: [group.newTabContainer], isSticky: true});
+        });
+    }
+});
+
+describe('The inside of the migration', () => {
+    // `migrate` with the places of the data it takes, in a background that has not started
+    async function loadMigration(t) {
+        const background = launch(t).addon.background();
+        const {default: migrate, createFreshData} = await background.import('/js/migration.js');
+        const {DATA_PLACE} = await background.import('/js/constants.js');
+
+        return {migrate, createFreshData, DATA_PLACE};
+    }
+
+    test('the guard of the migration: data of an older format with nothing but groups has, after `migrate`, exactly the keys of the fresh data, and `migrate` leaves the fresh data as it is', async t => {
+        const {migrate, createFreshData, DATA_PLACE} = await loadMigration(t);
+
+        const {data: migratedData} = await migrate({version: '5.3', groups: []}, DATA_PLACE.STORAGE);
+        const freshResult = await migrate(createFreshData(), DATA_PLACE.STORAGE);
+
+        // an entry of the migration that forgot a key of its format fails here
+        assert.deepEqual(Object.keys(migratedData).toSorted(), Object.keys(createFreshData()).toSorted());
+        assert.deepEqual([freshResult.migrated, freshResult.data], [false, createFreshData()]);
+    });
+
+    test('a place that is not a place of the data: `migrate` throws', async t => {
+        const {migrate, createFreshData} = await loadMigration(t);
+
+        muteConsole(t);
+
+        await assert.rejects(migrate(createFreshData(), 'nowhere'));
+        await assert.rejects(migrate(createFreshData()));
+    });
+
+    test('a backup file without `version`, with `groups` that is no list or with a group without a list of tabs: `migrate` answers with the error of a wrong backup and runs no entry', async t => {
+        const {migrate, DATA_PLACE} = await loadMigration(t);
+        const group = {id: 'the-group-of-the-file', title: 'Group', tabs: []};
+        const {tabs, ...groupWithoutTabs} = group;
+
+        const wrongFiles = {
+            'no version': {groups: [group]},
+            'groups that is no list': {version: '5.3', groups: {}},
+            'a group without a list of tabs': {version: '5.3', groups: [groupWithoutTabs]},
+        };
+
+        for (const [name, data] of Object.entries(wrongFiles)) {
+            const result = await migrate(structuredClone(data), DATA_PLACE.FILE);
+
+            assert.deepEqual([result.error, result.migrated, result.data], ['invalidBackupFile', false, data], name);
+        }
+
+        // a file that has all of it is taken
+        const result = await migrate({version: '5.3', groups: [structuredClone(group)]}, DATA_PLACE.FILE);
+
+        assert.deepEqual([result.error, result.migrated, result.data.version], [null, true, MANIFEST.version]);
+    });
+
+    test('data newer than the add-on with `groups` that is no list, in a backup file and in the cloud: `migrate` asks to update the add-on, not that the data is wrong, and runs no entry', async t => {
+        const {migrate, DATA_PLACE} = await loadMigration(t);
+        const data = {version: `${ADDON_MAJOR + 1}.0`, groups: {}};
+
+        for (const place of [DATA_PLACE.FILE, DATA_PLACE.CLOUD]) {
+            const result = await migrate(structuredClone(data), place);
+
+            assert.deepEqual([result.error, result.migrated, result.data], ['updateAddonToLatestVersion', false, data], place);
+        }
+    });
+
+    // the add-on has one entry, so the rules of several are seen on entries of the test: data of the major 3, entries to 4 and 5
+    test('an entry gets the data the previous entry left, without the keys the previous entry retired', async t => {
+        const {migrate, DATA_PLACE} = await loadMigration(t);
+        let dataOfSecondEntry = null;
+
+        const entries = [
+            {version: '4', remove: ['a'], migration(data) { data.b = data.a; }},
+            {version: '5', migration(data) { dataOfSecondEntry = structuredClone(data); }},
+        ];
+
+        await migrate({version: '3.0', groups: [], a: 1}, DATA_PLACE.STORAGE, entries);
+
+        assert.deepEqual([Object.hasOwn(dataOfSecondEntry, 'a'), dataOfSecondEntry.b], [false, 1]);
+    });
+
+    test('a key one entry adds and a later entry retires is not in the migrated data', async t => {
+        const {migrate, DATA_PLACE} = await loadMigration(t);
+        let valueForSecondEntry = null;
+
+        const entries = [
+            {version: '4', migration(data) { data.b = 1; }},
+            {version: '5', remove: ['b'], migration(data) { valueForSecondEntry = data.b; }},
+        ];
+
+        const result = await migrate({version: '3.0', groups: []}, DATA_PLACE.STORAGE, entries);
+
+        assert.equal(valueForSecondEntry, 1); // the later entry still gets the key: it is the one that retires it
+        // the storage never held it, so there is nothing to remove there
+        assert.deepEqual([Object.hasOwn(result.data, 'b'), result.keysToRemove], [false, []]);
+    });
+
+    test('a key one entry retires and a later entry adds anew stays in the migrated data and is not named for the removal from the storage', async t => {
+        const {migrate, DATA_PLACE} = await loadMigration(t);
+
+        const entries = [
+            {version: '4', remove: ['c']},
+            {version: '5', migration(data) { data.c = 'new'; }},
+        ];
+
+        const result = await migrate({version: '3.0', groups: [], c: 'old'}, DATA_PLACE.STORAGE, entries);
+
+        assert.deepEqual([result.data.c, result.keysToRemove], ['new', []]);
+    });
+
+    test('a key the function of an entry deleted itself is named for the removal from the storage', async t => {
+        const {migrate, DATA_PLACE} = await loadMigration(t);
+
+        const entries = [
+            {version: '4', migration(data) { delete data.d; }},
+        ];
+
+        const result = await migrate({version: '3.0', groups: [], d: 1}, DATA_PLACE.STORAGE, entries);
+
+        assert.deepEqual(result.keysToRemove, ['d']);
+    });
+
+    test('the function of an entry is called without `this`: it cannot reach its own description', async t => {
+        const {migrate, DATA_PLACE} = await loadMigration(t);
+        let thisOfFunction = 'the function was not called';
+
+        const entries = [
+            {version: '4', remove: [], migration() { thisOfFunction = this; }},
+        ];
+
+        await migrate({version: '3.0', groups: []}, DATA_PLACE.STORAGE, entries);
+
+        assert.equal(thisOfFunction, null);
+    });
+
+    test('a backup file with nothing but `version` and `groups` holds nothing else after `migrate`', async t => {
+        const {migrate, DATA_PLACE} = await loadMigration(t);
+
+        const {data} = await migrate({version: '5.3', groups: []}, DATA_PLACE.FILE);
+
+        assert.deepEqual(Object.keys(data).toSorted(), ['groups', 'version']);
+    });
+
+    test('a group of a backup file with nothing but `id`, `title` and `tabs` holds nothing else after `migrate`', async t => {
+        const {migrate, DATA_PLACE} = await loadMigration(t);
+
+        const {data} = await migrate({version: '5.3', groups: [{id: 1, title: 'Group', tabs: []}]}, DATA_PLACE.FILE);
+
+        assert.deepEqual(Object.keys(data.groups[0]).toSorted(), ['id', 'tabs', 'title']);
+    });
+
+    for (const version of OLD_VERSIONS) {
+        test(`a backup file of ${version} holds, after \`migrate\`, every setting but those its version did not have, and its group no key of the cloud`, async t => {
+            const {migrate, createFreshData, DATA_PLACE} = await loadMigration(t);
+            const settingsNotHeld = loadSettingsNotHeld(version);
+            const keysOfFreshData = Object.keys(createFreshData());
+
+            const {data} = await migrate(loadOldData(version), DATA_PLACE.FILE);
+
+            assert.deepEqual(Object.keys(data).toSorted(), keysOfFreshData.filter(key => !settingsNotHeld.includes(key)).toSorted());
+            assert.deepEqual([Object.hasOwn(data.groups[0], 'uploadToCloud'), Object.hasOwn(data.groups[0], 'subGroups')], [false, false]);
+        });
+    }
+
+    test('the cloud with nothing but `version` and `groups` holds nothing else after `migrate`', async t => {
+        const {migrate, DATA_PLACE} = await loadMigration(t);
+
+        const {data} = await migrate({version: '5.3', groups: []}, DATA_PLACE.CLOUD);
+
+        assert.deepEqual(Object.keys(data).toSorted(), ['groups', 'version']);
+    });
+
+    test('a group of the cloud with nothing but `id`, `title` and `tabs` holds nothing else after `migrate`', async t => {
+        const {migrate, DATA_PLACE} = await loadMigration(t);
+
+        const {data} = await migrate({version: '5.3', groups: [{id: 1, title: 'Group', tabs: []}]}, DATA_PLACE.CLOUD);
+
+        assert.deepEqual(Object.keys(data.groups[0]).toSorted(), ['id', 'tabs', 'title']);
+    });
+
+    for (const version of OLD_VERSIONS) {
+        test(`the cloud of ${version} holds, after \`migrate\`, what a backup file of ${version} holds`, async t => {
+            const {migrate, DATA_PLACE} = await loadMigration(t);
+
+            const {data: file} = await migrate(loadOldData(version), DATA_PLACE.FILE);
+            const {data: cloud} = await migrate(loadOldData(version), DATA_PLACE.CLOUD);
+
+            assert.deepEqual(cloud, file);
+        });
+    }
+
+    // `tabsToRestore`: the tabs of closed windows the add-on is still to bring back; `1` is the id the group had before 6
+    const GROUP_OF_STORAGE = {id: 1, title: 'Group', iconColor: '#ff0000', tabs: []};
+    const tabToRestoreOf = groupId => ({id: 10, url: 'https://example.com/', title: 'Example', groupId});
+
+    test('`tabsToRestore` with a tab of a group that exists stays in the migrated data, in the format of the add-on', async t => {
+        const {migrate, DATA_PLACE} = await loadMigration(t);
+        const stored = {version: '5.3', groups: [structuredClone(GROUP_OF_STORAGE)], tabsToRestore: [tabToRestoreOf(GROUP_OF_STORAGE.id)]};
+
+        const {data, keysToRemove} = await migrate(stored, DATA_PLACE.STORAGE);
+        const [tabToRestore] = data.tabsToRestore;
+
+        assert.equal(data.tabsToRestore.length, 1);
+        assert.deepEqual([tabToRestore.url, tabToRestore.groupId, Object.hasOwn(tabToRestore, 'id')], ['https://example.com/', data.groups[0].id, false]);
+        assert.equal(keysToRemove.includes('tabsToRestore'), false);
+    });
+
+    test('`tabsToRestore` with tabs of groups that are gone leaves the migrated data and is named for the removal from the storage', async t => {
+        const {migrate, DATA_PLACE} = await loadMigration(t);
+        const stored = {version: '5.3', groups: [structuredClone(GROUP_OF_STORAGE)], tabsToRestore: [tabToRestoreOf(7)]};
+
+        const {data, keysToRemove} = await migrate(stored, DATA_PLACE.STORAGE);
+
+        assert.deepEqual([Object.hasOwn(data, 'tabsToRestore'), keysToRemove.includes('tabsToRestore')], [false, true]);
+    });
+});
+
+// the area keeps the token and the file name of the gist; its list of entries is empty, so every test gives its own
+describe('The inside of the migration of the area of Firefox Sync', () => {
+    async function loadSyncMigration(t) {
+        const {migrateSyncData} = await launch(t).addon.background().import('/js/migration.js');
+
+        return migrateSyncData;
+    }
+
+    const OLDER_VERSION = '5.0';
+    const areaOf = (version, more = {}) => ({version, githubGistToken: 'the-token', ...more});
+
+    test('an entry gets the data the previous entry left, without the keys the previous entry retired', async t => {
+        const migrateSyncData = await loadSyncMigration(t);
+        let dataOfSecondEntry = null;
+
+        const entries = [
+            {version: '4', remove: ['a'], migration(data) { data.b = data.a; }},
+            {version: '5', migration(data) { dataOfSecondEntry = structuredClone(data); }},
+        ];
+
+        await migrateSyncData(areaOf(OLDER_VERSION, {a: 1}), entries);
+
+        assert.deepEqual([Object.hasOwn(dataOfSecondEntry, 'a'), dataOfSecondEntry.b], [false, 1]);
+    });
+
+    test('a key one entry adds and a later entry retires is not in the migrated data', async t => {
+        const migrateSyncData = await loadSyncMigration(t);
+        let valueForSecondEntry = null;
+
+        const entries = [
+            {version: '4', migration(data) { data.b = 1; }},
+            {version: '5', remove: ['b'], migration(data) { valueForSecondEntry = data.b; }},
+        ];
+
+        const result = await migrateSyncData(areaOf(OLDER_VERSION), entries);
+
+        assert.equal(valueForSecondEntry, 1);
+        assert.deepEqual([Object.hasOwn(result.data, 'b'), result.keysToRemove], [false, []]);
+    });
+
+    test('a key one entry retires and a later entry adds anew stays in the migrated data and is not named for the removal from the area', async t => {
+        const migrateSyncData = await loadSyncMigration(t);
+
+        const entries = [
+            {version: '4', remove: ['c']},
+            {version: '5', migration(data) { data.c = 'new'; }},
+        ];
+
+        const result = await migrateSyncData(areaOf(OLDER_VERSION, {c: 'old'}), entries);
+
+        assert.deepEqual([result.data.c, result.keysToRemove], ['new', []]);
+    });
+
+    test('a key the function of an entry deleted itself is named for the removal from the area', async t => {
+        const migrateSyncData = await loadSyncMigration(t);
+
+        const entries = [
+            {version: '4', migration(data) { delete data.d; }},
+        ];
+
+        const result = await migrateSyncData(areaOf(OLDER_VERSION, {d: 1}), entries);
+
+        assert.deepEqual(result.keysToRemove, ['d']);
+    });
+
+    test('the function of an entry is called without `this`: it cannot reach its own description', async t => {
+        const migrateSyncData = await loadSyncMigration(t);
+        let thisOfFunction = 'the function was not called';
+
+        const entries = [
+            {version: '4', remove: [], migration() { thisOfFunction = this; }},
+        ];
+
+        await migrateSyncData(areaOf(OLDER_VERSION), entries);
+
+        assert.equal(thisOfFunction, null);
+    });
+
+    // a key of an older form may come back from another device whatever `version` says (docs/DESIGN-DATA.md §7)
+    test('the entries run whatever the version of the area says', async t => {
+        const migrateSyncData = await loadSyncMigration(t);
+
+        const entries = [
+            {version: '4', remove: ['oldToken'], migration(data) { data.githubGistToken = data.oldToken; }},
+        ];
+
+        const result = await migrateSyncData(areaOf(MANIFEST.version, {oldToken: 'the-old-token'}), entries);
+
+        assert.deepEqual([result.migrated, result.data.githubGistToken, result.keysToRemove], [true, 'the-old-token', ['oldToken']]);
+    });
+
+    test('entries that change nothing: the area is not migrated, and its version stays', async t => {
+        const migrateSyncData = await loadSyncMigration(t);
+        let hasRun = false;
+
+        const entries = [
+            {version: '4', remove: ['absentKey'], migration() { hasRun = true; }},
+        ];
+
+        const result = await migrateSyncData(areaOf(OLDER_VERSION), entries);
+
+        assert.deepEqual([hasRun, result.migrated, result.data, result.keysToRemove], [true, false, areaOf(OLDER_VERSION), []]);
+    });
+
+    test('entries that change the area: it is migrated and marked with the version of the add-on', async t => {
+        const migrateSyncData = await loadSyncMigration(t);
+
+        const entries = [
+            {version: '4', migration(data) { data.githubGistFileName = 'file.json'; }},
+        ];
+
+        const result = await migrateSyncData(areaOf(OLDER_VERSION), entries);
+
+        assert.deepEqual([result.migrated, result.data], [true, areaOf(MANIFEST.version, {githubGistFileName: 'file.json'})]);
+    });
+
+    test('an empty area: no entry runs', async t => {
+        const migrateSyncData = await loadSyncMigration(t);
+        let hasRun = false;
+
+        const result = await migrateSyncData({}, [{version: '4', migration(data) { hasRun = true; data.b = 1; }}]);
+
+        assert.deepEqual([hasRun, result.migrated, result.error, result.data], [false, false, null, {}]);
+    });
+
+    test('an area newer than the add-on: no entry runs, and the answer asks to update the add-on', async t => {
+        const migrateSyncData = await loadSyncMigration(t);
+        const area = areaOf(`${ADDON_MAJOR + 1}.0`);
+        let hasRun = false;
+
+        const result = await migrateSyncData(structuredClone(area), [{version: '4', migration() { hasRun = true; }}]);
+
+        assert.deepEqual([hasRun, result.error, result.migrated, result.data], [false, 'updateAddonToLatestVersion', false, area]);
+    });
+});

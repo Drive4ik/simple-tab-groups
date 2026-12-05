@@ -1,7 +1,5 @@
 
-import Listeners from '/js/listeners.js\
-?storage.local.onChanged\
-&windows.onFocusChanged';
+import Listeners from '/js/listeners.js?windows.onFocusChanged';
 import * as Constants from '/js/constants.js';
 import * as Menus from '/js/menus.js';
 import * as Containers from '/js/containers.js';
@@ -9,13 +7,12 @@ import * as Tabs from '/js/tabs.js';
 import * as Groups from '/js/groups.js';
 import * as SubGroups from '/js/sub-groups.js';
 import * as Windows from '/js/windows.js';
-import * as Storage from '/js/storage.js';
+import * as Settings from '/js/settings.js';
 import Logger from '/js/logger.js';
 import Lang from '/js/lang.js';
 
 const CONTEXT = Menus.ContextType.TAB;
 const PARENT_ID = CONTEXT;
-const SETTING_KEYS = ['showContextMenuOnTabs', 'showArchivedGroups'];
 const SET_ICON_TO_GROUP_ID = 'set-tab-icon-as-group-icon';
 
 const MODULE_NAME = 'menus-tab';
@@ -24,17 +21,17 @@ const logger = new Logger(MODULE_NAME, {debugOnly: true});
 
 export async function create(withExtra = true) {
     using log = logger.start(create, {withExtra});
-    const settings = await loadSettings();
+    const showContextMenuOnTabs = Settings.get('showContextMenuOnTabs');
 
-    if (settings.showContextMenuOnTabs) {
-        await createMenus(settings);
+    if (showContextMenuOnTabs) {
+        await createMenus();
     }
 
     if (withExtra) {
         // there are no extra menus
     }
 
-    log.log(settings);
+    log.log({showContextMenuOnTabs});
 }
 
 export async function remove(withExtra = true) {
@@ -49,8 +46,7 @@ export async function remove(withExtra = true) {
     }
 }
 
-async function createMenus(settings = null) {
-    settings ??= await loadSettings();
+async function createMenus() {
     const {groups} = await Groups.load();
 
     await Menus.create({
@@ -60,7 +56,7 @@ async function createMenus(settings = null) {
     });
 
     for (const group of groups) {
-        const groupProperties = await Groups.getMenuProperties(group, CONTEXT, settings);
+        const groupProperties = await Groups.getMenuProperties(group, CONTEXT);
 
         await Menus.create({
             ...groupProperties,
@@ -101,31 +97,27 @@ async function removeMenus() {
     await Menus.remove(PARENT_ID);
 }
 
-export async function updateGroup(group, settings = null) {
-    settings ??= await loadSettings();
-
-    if (!settings.showContextMenuOnTabs) {
+export async function updateGroup(group) {
+    if (!Settings.get('showContextMenuOnTabs')) {
         return;
     }
 
-    const groupProperties = await Groups.getMenuProperties(group, CONTEXT, settings);
+    const groupProperties = await Groups.getMenuProperties(group, CONTEXT);
     await Menus.update(groupProperties.id, groupProperties);
 }
 
 export async function groupLoaded(group, windowId) {
-    const settings = await loadSettings();
-    await updateGroup(group, settings);
-    await updateIconToGroup(windowId, settings, true);
+    await updateGroup(group);
+    await updateIconToGroup(windowId, true);
 }
 
 export async function groupUnloaded(group, windowId) {
-    const settings = await loadSettings();
-    await updateGroup(group, settings);
-    await updateIconToGroup(windowId, settings, false);
+    await updateGroup(group);
+    await updateIconToGroup(windowId, false);
 }
 
-async function updateIconToGroup(windowId, settings, enabled) {
-    if (!settings.showContextMenuOnTabs) {
+async function updateIconToGroup(windowId, enabled) {
+    if (!Settings.get('showContextMenuOnTabs')) {
         return;
     }
 
@@ -142,9 +134,7 @@ export async function groupAdded(group, windowId = null) {
 }
 
 export async function groupRemoved(group) {
-    const settings = await loadSettings();
-
-    if (!settings.showContextMenuOnTabs) {
+    if (!Settings.get('showContextMenuOnTabs')) {
         return;
     }
 
@@ -159,46 +149,45 @@ export async function groupsUpdated(groups) {
 
 // listeners
 export function addListeners() {
-    Listeners.storage.local.onChanged.add(onStorageChanged, {waitListener: false});
+    Settings.on('changed.showContextMenuOnTabs', onShowContextMenuOnTabsChanged);
+    Settings.on('changed.showArchivedGroups', onShowArchivedGroupsChanged);
     Listeners.windows.onFocusChanged.add(onWindowFocusChanged, {waitListener: false});
 }
 
 export function removeListeners() {
-    Listeners.storage.local.onChanged.remove(onStorageChanged);
+    Settings.off(onShowContextMenuOnTabsChanged);
+    Settings.off(onShowArchivedGroupsChanged);
     Listeners.windows.onFocusChanged.remove(onWindowFocusChanged);
 }
 
-async function onStorageChanged(changes) {
-    if (Storage.isChangedKey('showContextMenuOnTabs', changes, Boolean)) {
-        using transaction = await Menus.transaction('tab-settings-changed-context-menu');
+async function onShowContextMenuOnTabsChanged({newValue: showContextMenuOnTabs}) {
+    using transaction = await Menus.transaction('tab-settings-changed-context-menu');
 
-        logger.log('onStorageChanged', {showContextMenuOnTabs: changes.showContextMenuOnTabs});
+    logger.log('onShowContextMenuOnTabsChanged', {showContextMenuOnTabs});
 
-        const exists = await Menus.has(PARENT_ID);
+    const exists = await Menus.has(PARENT_ID);
 
-        if (changes.showContextMenuOnTabs.newValue) {
-            exists || await createMenus();
-        } else {
-            exists && await removeMenus();
-        }
+    if (showContextMenuOnTabs) {
+        exists || await createMenus();
+    } else {
+        exists && await removeMenus();
+    }
+}
+
+async function onShowArchivedGroupsChanged({newValue: showArchivedGroups}) {
+    using transaction = await Menus.transaction('tab-settings-changed-archived-groups');
+
+    // by the menu, not by its setting (docs/DESIGN-SETTINGS.md §6)
+    if (!await Menus.has(PARENT_ID)) {
+        return;
     }
 
-    if (Storage.isChangedKey('showArchivedGroups', changes, Boolean)) {
-        using transaction = await Menus.transaction('tab-settings-changed-archived-groups');
+    logger.log('onShowArchivedGroupsChanged', {showArchivedGroups});
 
-        const settings = await loadSettings();
+    const {groups} = await Groups.load();
 
-        if (!settings.showContextMenuOnTabs) {
-            return;
-        }
-
-        logger.log('onStorageChanged', {showArchivedGroups: changes.showArchivedGroups});
-
-        const {groups} = await Groups.load();
-
-        for (const group of groups) {
-            await updateGroup(group, settings);
-        }
+    for (const group of groups) {
+        await updateGroup(group);
     }
 }
 
@@ -213,9 +202,7 @@ async function onWindowFocusChanged(windowId) {
         return;
     }
 
-    const settings = await loadSettings();
-
-    if (!settings.showContextMenuOnTabs) {
+    if (!Settings.get('showContextMenuOnTabs')) {
         return;
     }
 
@@ -276,9 +263,4 @@ export async function createNewGroup(info, tab) {
     const tabIds = await Tabs.getHighlightedIds(tab.windowId, tab);
 
     await Groups.addByUser(info.button.RIGHT ? tab.windowId : undefined, tabIds, tab.title);
-}
-
-// helpers
-async function loadSettings() {
-    return Storage.get(SETTING_KEYS);
 }

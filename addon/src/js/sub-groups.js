@@ -3,14 +3,13 @@ import Listeners from './listeners.js\
 &tabGroups.onUpdated\
 &tabGroups.onMoved\
 &tabGroups.onRemoved\
-&storage.local.onChanged\
 ';
 import Logger from './logger.js';
 import Queue from './queue.js';
 import BatchProcessor from './batch-processor.js';
 import * as Cache from './cache.js';
 import * as Operations from './operations.js';
-import * as Storage from './storage.js';
+import * as Settings from './settings.js';
 import * as Tabs from './tabs.js';
 import * as Groups from './groups.js';
 
@@ -19,15 +18,6 @@ import * as Groups from './groups.js';
 export const TAB_GROUP_ID_NONE = browser.tabGroups.TAB_GROUP_ID_NONE;
 
 const logger = new Logger('SubGroups');
-const settings = await Storage.get(['cloneSubGroupsWhenMovingTabs']);
-
-Listeners.storage.local.onChanged.add(onStorageChanged, {waitListener: false});
-
-function onStorageChanged(changes) {
-    if (Storage.isChangedKey('cloneSubGroupsWhenMovingTabs', changes, Boolean)) {
-        settings.cloneSubGroupsWhenMovingTabs = changes.cloneSubGroupsWhenMovingTabs.newValue;
-    }
-}
 
 function createSubGroupId() {
     return self.crypto.randomUUID().slice(0, 8);
@@ -660,7 +650,7 @@ export async function snapshotMembership(movedTabs, groups, targetGroupId) {
             return null; // the browser rule; there is no cloning inside one group
         }
 
-        return settings.cloneSubGroupsWhenMovingTabs ? {...subGroup, id: createSubGroupId()} : null;
+        return Settings.get('cloneSubGroupsWhenMovingTabs') ? {...subGroup, id: createSubGroupId()} : null;
     }
 
     const carriedSubGroup = new Map; // source sub-group id → the sub-group in the target, null = the movers lose it

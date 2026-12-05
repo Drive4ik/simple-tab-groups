@@ -1,17 +1,11 @@
-import {
-    ANY_ACTION,
-    actionsSet,
-    normalizeMessage,
-    addActionHandler,
-    removeHandlers,
-    dispatchActionHandlers,
-} from './channel-utils.js';
+import {normalizeMessage, createEmitter} from './channel-utils.js';
 
 export {ANY_ACTION} from './channel-utils.js';
 
 export const CHANNEL_NAME = new URL(import.meta.url).searchParams.get('channel') || 'stg';
 
-const handlersByAction = new Map;
+// the handlers of this context: of what it sends itself and of what the other contexts send (docs/DESIGN-MESSAGES.md §6)
+const emitter = createEmitter();
 const messageErrorHandlers = new Set;
 
 const channel = new BroadcastChannel(CHANNEL_NAME);
@@ -20,7 +14,7 @@ channel.addEventListener('message', handleMessage, false);
 channel.addEventListener('messageerror', handleMessageError, false);
 
 function handleMessage(event) {
-    dispatchMessage(event.data, event);
+    emitter.dispatch(event.data);
 }
 
 function handleMessageError(event) {
@@ -38,38 +32,7 @@ function handleMessageError(event) {
     }
 }
 
-function dispatchMessage(data, event) {
-    dispatchActionHandlers(
-        handlersByAction,
-        data,
-        handler => {
-            try {
-                handler.func(data, event);
-            } catch (error) {
-                console.error(error, CHANNEL_NAME, 'data:', data, 'event:', event);
-            }
-        }
-    );
-}
-
-export function on(actions, func) {
-    actions = actionsSet(actions);
-
-    for (const action of actions) {
-        addActionHandler(
-            handlersByAction,
-            action,
-            {func},
-            handler => handler.func === func
-        );
-    }
-
-    return () => off(func, actions);
-}
-
-export function off(func = null, actions = ANY_ACTION) {
-    return removeHandlers(handlersByAction, func, actions);
-}
+export const {on, off} = emitter;
 
 export function offActions(actions = null) {
     return off(null, actions);
@@ -92,7 +55,7 @@ export function send(action, {localOnly = false, includeSelf = true} = {}) {
     }
 
     if (includeSelf) {
-        dispatchMessage(message, null);
+        emitter.dispatch(message);
     }
 
     return message;

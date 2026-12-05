@@ -1,5 +1,6 @@
 
 import * as Groups from '/js/groups.js';
+import * as Settings from '/js/settings.js';
 
 export default {
     data() {
@@ -8,15 +9,15 @@ export default {
         };
     },
     methods: {
-        async openDefaultGroup() {
-            ({defaultGroup: this.defaultGroup} = await Groups.getDefaults());
+        openDefaultGroup() {
+            ({defaultGroup: this.defaultGroup} = Groups.getDefaults());
 
             this.openEditDefaultGroup = true;
         },
 
         saveDefaultGroup(changes) {
             this.openEditDefaultGroup = false;
-            this.sendMessageModule('Groups.saveDefault', changes);
+            Settings.save({defaultGroupProps: changes});
         },
     },
 }

@@ -761,6 +761,10 @@
         "message": "Backup successfully restored!",
         "description": "Backup successfully restored"
     },
+    "invalidBackupFile": {
+        "message": "This is wrong backup!",
+        "description": "The file picked for a restore is not a backup of the add-on"
+    },
     "loading": {
         "message": "Loading, please wait...",
         "description": "Loading, please wait..."

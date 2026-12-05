@@ -5,9 +5,11 @@ test, unchanged, into contexts — the background, a page of the add-on, a conte
 browser with one state. Any add-on of manifest version 2 can be the add-on under test. Its models cover a part of the
 WebExtensions API, the table of "Coverage"; whatever has no model says so.
 
-Its own tests are `browser-stub.test.js` and a file for every other manifest a test needs — `plain-addon.test.js`,
-`bare-addon.test.js`, `host-addon.test.js`, `all-urls-addon.test.js` — each with an add-on of `fixtures/` under test;
-`npm run test` in the root of the repository runs them. It needs Node 26
+Its own tests are `browser-stub.test.js`, with `fixtures/sample-addon/` under test, and a file for another folder of
+`fixtures/` whose add-on differs in its files: `plain-addon.test.js`, `bare-addon.test.js`.
+`fixtures/empty-locales-addon/` has no file of its own: `browser-stub.test.js` launches it in a process of Node it
+starts. An add-on that differs only in its manifest needs no folder: the test gives `launch` the keys that differ,
+`manifest`. `npm run test` in the root of the repository runs them. It needs Node 26
 (`module.registerHooks`, `using`, `Map.prototype.getOrInsertComputed`, `RegExp.escape`).
 
 What the browser does, the stub takes from the sources of Firefox and from MDN. `test-addon` is there only for what they
@@ -119,11 +121,13 @@ its key: `Invalid value of "platform" in the options of launch: android`.
 | `bookmarks` | `{}` | the bookmarks of the profile, by the id of a folder under the root: `{toolbar_____: [{title, url}, {title, children: […]}]}`. The root and its four folders are always there |
 | `browserSettings` | `{}` | the settings of the browser that differ from those of a new profile, `{newTabPosition: 'relatedAfterCurrent', verticalTabs: false}` |
 | `temporary` | `false` | the add-on is loaded as a temporary one. It does not live through a restart of the browser, so without `installed` its start is its reload: `runtime.onInstalled` with `{reason: 'update', previousVersion: <its version>, temporary: true}`; its first load is `installed: {reason: 'install'}` |
+| `manifest` | `{}` | the keys of `manifest.json` that differ from the file of the add-on: `{version: '8.0'}`, `{permissions: ['sessions']}`. A given key stands in place of the whole key of the file, a key given as `null` leaves the manifest. The stub treats the result as it treats a file: the schemas check it, and a manifest they refuse throws with the text of the browser; `runtime.getManifest()`, the names in `browser` and the `permissions` of this table follow it. The file on the disk is not touched |
 | `windows` | one normal window in focus with one tab on `about:blank` | the windows of the browser with their tabs, see "Windows and tabs" |
 
 ## Contexts
 
-`profile.addon` is the add-on under test: the folder `addonRoot` of the query, with its `manifest.json`. Opening a
+`profile.addon` is the add-on under test: the folder `addonRoot` of the query, with its `manifest.json` and the keys
+of `manifest` of the launch laid over that file. Opening a
 context runs no code of the add-on — not the scripts of the background, of a page or of `content_scripts`: the test
 loads what it needs with `context.import`.
 
@@ -150,7 +154,9 @@ loads what it needs with `context.import`.
   `remove`); what a page that is open in a tab of it reads then is not measured, here the empty storage.
 - `context.import(specifier)` loads a module by its address from the root, `'/js/channel.js?channel=cloud'`, with
   everything it imports. Every context has instances of its own; the same address with the same query in one context is
-  one instance. The query reaches `import.meta.url` as it is written.
+  one instance. The query reaches `import.meta.url` as it is written. An import with attributes, a JSON module
+  (`import data from '/data.json' with {type: 'json'}`), is not modeled: the import that makes it rejects with
+  `NotModeledError`.
 - A module sees the globals of its context: `self`, `window`, `browser`, `location`, `localStorage`, `sessionStorage`,
   `BroadcastChannel`, `fetch`, `XMLHttpRequest`, `navigator`, `crypto`, `setTimeout`, `clearTimeout`, `setInterval`,
   `clearInterval`, `Date`. The test reaches them as `context.browser`, `context.setTimeout` and so on. `location` is
@@ -174,7 +180,8 @@ loads what it needs with `context.import`.
 - `fetch` reads a file of the add-on from the disk: by its path from the root, by its whole address or by an address
   read against the page; a `Request` names it by its whole address, since `Request` is the one of Node, which reads no
   address against a page. A file the add-on has not, options and a `Request` that is no `GET` for such a file are not
-  modeled. Any other address is answered by the test, `profile.network` ("The host and
+  modeled. `/manifest.json` of a profile whose launch changed the manifest is the changed manifest, as JSON: the
+  add-on has one manifest, whichever way it reads it. Any other address is answered by the test, `profile.network` ("The host and
   the network"); without a handler it rejects with `NotModeledError`: a test never goes to the network.
 - `context.close()` ends the page: its window gets `unload`; its channels, its listeners, its timers and the answers
   on their way to it go with it, so nothing of a closed page runs. A call of `browser.*`, an import, a new timer or
@@ -901,7 +908,8 @@ defineMethod('runtime.getURL', {
   What else a reload, a disable and a restart of the browser do — "A reload, a disable, a restart".
 - **`browser.storage`**: the answer of a write comes before its events, every context of the add-on gets them, the
   writer too (`BEHAVIOR-STORAGE.md` §4, §5). `storage.sync` differs from `storage.local` and `storage.session` in the
-  first write of a key and in the removal of an absent one (§8).
+  first write of a key and in the removal of an absent one (§8). A read answers with the keys the area holds (§9); a
+  default of `undefined` for a key that is not there is the one form every area answers its own way (§10).
 - **A manifest without `browser_action` or `sidebar_action`** has no button or no sidebar: `browser` has no
   `browserAction` or `sidebarAction`, and `profile.user.clickButton()`, a command or a menu item that would open them
   throw.
@@ -933,8 +941,8 @@ storage.
 | `management.install`, `setEnabled`, `uninstallSelf` | not modeled | |
 | `i18n.getMessage`, `i18n.getUILanguage` | by the contract of the API | the Firefox sources: `LocaleData` of `ExtensionCommon.sys.mjs`, `ext-i18n.js` |
 | `i18n.detectLanguage`, `getAcceptLanguages`, `getPreferredSystemLanguages` | not modeled | |
-| `storage.local`, `storage.session`: `get`, `set`, `remove`, `onChanged`; `storage.onChanged` | by a fact | `BEHAVIOR-STORAGE.md` §1–§7; the forms of `get` by MDN |
-| `storage.sync`: `get`, `set`, `remove`, `onChanged` | by a fact | `BEHAVIOR-STORAGE.md` §8 |
+| `storage.local`, `storage.session`: `get`, `set`, `remove`, `onChanged`; `storage.onChanged` | by a fact | `BEHAVIOR-STORAGE.md` §1–§7; the forms of `get` §9, §10 |
+| `storage.sync`: `get`, `set`, `remove`, `onChanged` | by a fact | `BEHAVIOR-STORAGE.md` §8; the forms of `get` §9, §10 |
 | `storage.local`, `storage.session`, `storage.sync`: `clear` | by the contract of the API | MDN: every key is removed; its event is the one of a removal, not measured |
 | `getBytesInUse`, `getKeys` of every area; `storage.managed` | not modeled | |
 | `permissions.contains`, `request`, `remove`, `permissions.onAdded`, `onRemoved` | by a fact | `BEHAVIOR-API.md` §6, §7; the rest by the Firefox sources: `ext-permissions.js`, `ExtensionPermissions.sys.mjs`, `ExtensionCommon.sys.mjs` |
@@ -951,7 +959,7 @@ storage.
 | `menus.create`, `update`, `remove`, `removeAll` | by a fact | `BEHAVIOR-MENUS.md` §1–§5; the rest by the Firefox sources: `ext-menus.js`, `ExtensionMenus.sys.mjs`, `menus.json` |
 | `menus.onClicked` | by the contract of the API | the Firefox sources: `ext-menus.js`; the click is `profile.user.clickMenu` |
 | `menus.refresh`, `getTargetElement`, `menus.onShown`, `onHidden` | not modeled | |
-| `contextualIdentities.get`, `query`, `create`, `update`, `remove`, `contextualIdentities.onCreated`, `onUpdated`, `onRemoved` | by the contract of the API | the Firefox sources: `ext-contextualIdentities.js`, `ContextualIdentityService.sys.mjs` |
+| `contextualIdentities.get`, `query`, `create`, `update`, `remove`, `contextualIdentities.onCreated`, `onUpdated`, `onRemoved` | by a fact | `BEHAVIOR-CREATE-TABS.md` §71: the event of `create`, `update` and `remove` comes before the answer of the call; the rest by the Firefox sources: `ext-contextualIdentities.js`, `ContextualIdentityService.sys.mjs` |
 | `contextualIdentities.move`, `getSupportedColors`, `getSupportedIcons`, `getSiteAssociation`, `setSiteAssociation`, `removeSiteAssociation`, `querySiteAssociations`, `contextualIdentities.onSiteAssociationChanged` | not modeled | |
 | `cookies.getAllCookieStores` | by a fact | `BEHAVIOR-CREATE-TABS.md` §60; the Firefox sources: `ext-cookies.js` |
 | `cookies.get`, `getAll`, `remove`, `set`, `cookies.onChanged` | not modeled | |
@@ -997,6 +1005,8 @@ is no call of the add-on to throw into, the profile records one.
   `location`, of `location.href` or of another part of the address (`BEHAVIOR-CREATE-TABS.md` §22 has where the tab
   ends, not the events of the load); `fetch` of a file
   the add-on has not, or with options for a file of it;
+- an import with attributes in a module of the add-on, a JSON module (`with {type: 'json'}`): the loader gives every
+  file as a script;
 - `sessions.restore`: a closed tab that was hidden, pinned or in a native group, or on an address nothing is loaded
   for; a closed window that is not a normal one, has a pinned tab (§59 measured one window of them), whose first tab
   is not its active one or is in a native group, or with an inactive tab on an `about:` page. The closed tabs and

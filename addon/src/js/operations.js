@@ -1,16 +1,16 @@
 import Logger from './logger.js';
 import {getFuncName} from './logger-utils.js';
 import * as QueueCore from './queue-core.js';
+import sharedState from './shared-state.js';
 
 const logger = new Logger('Operations');
 
 const STUCK_AFTER = 5 * 60_000;
 
-const SHARED_KEY = Symbol.for('__ext_operations_shared_state__');
-const shared = self[SHARED_KEY] ??= {
+const shared = sharedState('operations', () => ({
     idleHandlers: new Set,
     runningCount: 0,
-};
+}));
 
 // a composite addon flow registers here for its whole duration (`using operation = Operations.start(name)`);
 // consumers (the sub-groups mirror) hold their reactions off while isBusy() and catch up on idle. The

@@ -1,7 +1,8 @@
 
 import * as Constants from '../constants.js';
 import * as StorageUtils from '../storage-utils.js';
-import {migrateSyncData, isDataVersionNewer, stampVersion} from '../migration.js';
+import {migrateSyncData, stampVersion} from '../migration.js';
+import {isDataVersionNewer} from '../version-utils.js';
 import Logger from '../logger.js';
 import JSON from '../json.js';
 import CloudError from './cloud/error.js';
@@ -28,7 +29,7 @@ export async function get() {
     if (result.migrated) {
         log.log('sync area was migrated, commit');
 
-        await browser.storage.sync.set(stampVersion(result.data));
+        await browser.storage.sync.set(result.data);
 
         if (result.keysToRemove.length) {
             await browser.storage.sync.remove(result.keysToRemove);

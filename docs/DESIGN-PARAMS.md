@@ -42,7 +42,8 @@ Reading a tab — `raw`, `withSession`, `includeFavIconUrl`, `includeThumbnail` 
 `Cache.loadTabSession`; the group and the sub-group are always read, the icon and the thumbnail
 default to `false`). `includeThumbnail` on a read means "if the thumbnails option is on": the
 option is known to the cache (`Cache.setUseThumbnails`, set by `tabs.js` at the start and on a
-change of the option, by `restoreBackup` from the backup), the callers do not check it.
+change of the option, by `restoreBackup` from what it is about to write, `DESIGN-DATA.md` §6),
+the callers do not check it.
 `sortByIndex` — `Tabs.list`.
 
 Saving a tab — `includeGroupId`, `includeSubGroupId`, `includeFavIconUrl`,

@@ -143,7 +143,7 @@ export default {
         delete groupToEdit.filteredTabs;
 
         if (this.isDefaultGroup) {
-            const {defaultCleanGroup} = await Groups.getDefaults();
+            const {defaultCleanGroup} = Groups.getDefaults();
             this.groupToCompare = defaultCleanGroup;
         } else {
             this.groupToCompare = JSON.clone(groupToEdit);
@@ -283,7 +283,7 @@ export default {
             );
         },
 
-        async triggerChanges() {
+        triggerChanges() {
             const changes = {};
 
             for (const [key, value] of Object.entries(this.group)) {
@@ -302,7 +302,7 @@ export default {
 
             if (Object.hasOwn(changes, 'title')) {
                 const groupId = this.isDefaultGroup ? null : this.group.id;
-                const {defaultGroupProps} = await Groups.getDefaults();
+                const {defaultGroupProps} = Groups.getDefaults();
                 changes.title = Groups.createTitle(changes.title, groupId, defaultGroupProps, !this.isDefaultGroup);
             }
 

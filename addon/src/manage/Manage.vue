@@ -1,6 +1,4 @@
 <script>
-import Vue from 'vue';
-
 import popup from '../components/popup.vue';
 import popupHelpers from '../components/popup-helpers.vue';
 import editGroup from '../components/edit-group.vue';
@@ -11,22 +9,16 @@ import contextMenuGroup from '../components/context-menu-group.vue';
 
 import '/js/prefixed-storage.js';
 import * as Constants from '/js/constants.js';
-import Logger from '/js/logger.js';
-import Lang from '/js/lang.js?translate-page';
+import Lang from '/js/lang.js';
 import * as Groups from '/js/groups.js';
 import * as Tabs from '/js/tabs.js';
 import * as Utils from '/js/utils.js';
 import * as Windows from '/js/windows.js';
 
 import defaultGroupMixin from '/js/mixins/default-group.mixin.js';
-import globalMixin from '/js/mixins/global.mixin.js';
 import optionsMixin from '/js/mixins/options.mixin.js';
 import popupHelpersMixin from '/js/mixins/popup-helpers.mixin.js';
 import tabGroupsMixin from '/js/mixins/tab-groups.mixin.js';
-
-window.logger = new Logger(Constants.PAGES.current);
-Vue.config.errorHandler = (error, vm, info) => window.logger.handleError(error, info);
-Vue.mixin(globalMixin);
 
 const storage = localStorage.create(Constants.MODULES.MANAGE);
 
@@ -70,12 +62,13 @@ export default {
     async mounted() {
         using log = window.logger.start('mounted');
 
-        await Promise.all([
-            this.optionsLoadPromise,
-            this.tabGroupsPromise,
-        ]);
+        await this.tabGroupsPromise;
 
-        log.log('options and tab groups loaded');
+        log.log('tab groups loaded');
+
+        if (this.options.showTabsWithThumbnailsInManageGroups) {
+            this.loadAvailableTabThumbnails();
+        }
 
         await this.$nextTick();
 
@@ -84,9 +77,8 @@ export default {
         this.setupListeners();
     },
     watch: {
-        async 'options.showTabsWithThumbnailsInManageGroups'(value) {
+        'options.showTabsWithThumbnailsInManageGroups'(value) {
             if (value) {
-                await this.tabGroupsPromise; // the options load ahead of the groups
                 this.loadAvailableTabThumbnails();
             }
         },
@@ -164,7 +156,7 @@ export default {
             let newGroupTitle = '';
 
             if (this.options.alwaysAskNewGroupName) {
-                const {defaultGroupProps} = await Groups.getDefaults();
+                const {defaultGroupProps} = Groups.getDefaults();
                 newGroupTitle = Groups.createTitle(null, null, defaultGroupProps);
                 newGroupTitle = await this.prompt(this.lang('createNewGroup'), newGroupTitle);
 

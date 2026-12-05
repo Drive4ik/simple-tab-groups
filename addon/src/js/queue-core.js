@@ -2,6 +2,7 @@
 // an entry that stays in one state longer than its stuckAfter is logged as stuck, once it ends - as released
 import Logger from './logger.js';
 import {getStack} from './logger-utils.js';
+import sharedState from './shared-state.js';
 
 export const STATE_WAITING = 'waiting';
 export const STATE_RUNNING = 'running';
@@ -12,12 +13,11 @@ const CHECK_INTERVAL = 10_000;
 const REPORT_LIMIT = 10;
 const STACK_LIMIT = 10;
 
-const SHARED_KEY = Symbol.for('__ext_queue_core_shared_state__');
-const shared = self[SHARED_KEY] ??= {
+const shared = sharedState('queue-core', () => ({
     entries: new Set,
     queueNames: new Set,
     checkTimer: null,
-};
+}));
 
 const {entries, queueNames} = shared;
 

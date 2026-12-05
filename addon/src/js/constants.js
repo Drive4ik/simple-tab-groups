@@ -569,6 +569,34 @@ export const NON_OPTION_KEYS = Object.freeze(['version', 'groups']);
 
 export const ALL_OPTION_KEYS = Object.freeze(DEFAULT_OPTION_KEYS.filter(key => !NON_OPTION_KEYS.includes(key)));
 
+// the keys of the data of the add-on (docs/DESIGN-DATA.md §1)
+export const DATA_KEYS = Object.freeze([...NON_OPTION_KEYS, ...ALL_OPTION_KEYS]);
+
+// docs/DESIGN-DATA.md §1
+export const LOCAL_ONLY_OPTION_KEYS = Object.freeze([
+    'autoBackupEnable',
+    'autoBackupIntervalKey',
+    'autoBackupIntervalValue',
+    'autoBackupLocation',
+    'autoBackupFilePath',
+    'autoBackupIncludeTabThumbnails',
+    'autoBackupIncludeTabFavIcons',
+    'syncEnable',
+    'syncOptionsLocation',
+    'syncIntervalKey',
+    'syncIntervalValue',
+    'syncTabFavIcons',
+]);
+
+export const CLOUD_DATA_KEYS = Object.freeze(DATA_KEYS.filter(key => !LOCAL_ONLY_OPTION_KEYS.includes(key)));
+
+// docs/DESIGN-DATA.md §4
+export const DATA_PLACE = Object.freeze({
+    STORAGE: 'storage',
+    FILE: 'file',
+    CLOUD: 'cloud',
+});
+
 export const ON_UPDATED_TAB_PROPERTIES = Object.freeze([ // browser.tabs not defined into web page scripts
     browser.tabs?.UpdatePropertyName.TITLE, // for cache
     browser.tabs?.UpdatePropertyName.STATUS, // for check update url and thumbnail

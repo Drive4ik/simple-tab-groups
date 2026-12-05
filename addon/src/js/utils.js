@@ -547,26 +547,6 @@ export function wait(ms = 200) {
     return new Promise(resolve => setTimeout(resolve, ms, ms));
 }
 
-/* a < b : - index of version type (major=-1, minor=-2...)
-   a > b : + index of version type (major=1, minor=2...)
-   a = b : 0 */
-export function compareNumericVersions(a, b) {
-    const partsA = a.split('.');
-    const partsB = b.split('.');
-
-    const maxLen = Math.max(partsA.length, partsB.length);
-
-    for (let i = 0; i < maxLen; i++) {
-        const nA = parseInt(partsA[i], 10) || 0;
-        const nB = parseInt(partsB[i], 10) || 0;
-
-        if (nA < nB) return -(i + 1);
-        if (nA > nB) return (i + 1);
-    }
-
-    return 0;
-}
-
 export function safeReloadAddon(sec = 3) {
     return setTimeout(() => browser.runtime.reload(), sec * 1000);
 }

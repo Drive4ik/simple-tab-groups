@@ -55,8 +55,17 @@ reason has come too, in the same delta or in the next one. The facts — `BEHAVI
 that moves a tab by the catch rules of the groups and reopens it in the container of its group,
 is added only while some group needs the requests, `Groups.isNeedBlockBeforeRequest`: a group
 that is not archived with a catch rule, a catch container, the reopen of tabs in its container or
-a new-tab container other than the default. The background decides at the start of the add-on by
-the loaded groups, and after every `Groups.save`: the save sends `saved` on the `groups` channel
-with the verdict, and the background adds or removes the handler by it; `removeEvents` removes it.
+a new-tab container other than the default.
+
+Whether the requests are needed is known to the groups module, which holds the groups at every
+save; the handler is the background's. Between them goes a fact, not a command: every `Groups.save`
+sends `updated.needBlockBeforeRequest` on the `groups` channel with the verdict — on every save,
+not only when the verdict became another one, since adding or removing the handler twice changes
+nothing. The background decides at the start of the add-on by the loaded groups, right after it
+has put its listeners on (`addEvents`), and from then on adds or removes the handler by that
+event, until `removeEvents` takes the subscription and the handler off. A save of the groups made
+earlier in the start moves nothing: the start is still putting the groups into the windows, and
+the handler would carry tabs between them.
+
 Without such a group the handler runs for no request, on purpose, and the requested url of a tab
 comes from `Tabs.create` alone (`DESIGN-CACHE.md` §1).

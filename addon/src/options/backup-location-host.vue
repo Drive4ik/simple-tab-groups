@@ -69,8 +69,6 @@ export default {
     },
     created() {
         this.loadSettings();
-
-        this.$on('options-reloaded', () => this.addCustomWatchers());
     },
     methods: {
         lang: Lang,

@@ -7,6 +7,7 @@ import * as MenusLink from './menus-link.js';
 import * as Containers from '/js/containers.js';
 import * as Tabs from '/js/tabs.js';
 import * as Operations from '/js/operations.js';
+import * as Settings from '/js/settings.js';
 import * as Browser from '/js/browser.js';
 // import * as Cache from '/js/cache.js';
 import Logger from '/js/logger.js';
@@ -60,12 +61,19 @@ export function addListeners() {
     MenusBookmark.addListeners();
     MenusTab.addListeners();
     MenusLink.addListeners();
+    Settings.on('changed.temporaryContainerTitle', onTemporaryContainerTitleChanged);
 }
 
 export function removeListeners() {
     MenusBookmark.removeListeners();
     MenusTab.removeListeners();
     MenusLink.removeListeners();
+    Settings.off(onTemporaryContainerTitleChanged);
+}
+
+// the menus name an item by this title: they are built anew (docs/DESIGN-SETTINGS.md §6)
+async function onTemporaryContainerTitleChanged() {
+    await groupsUpdated();
 }
 
 export async function updateGroup(group) {

@@ -417,9 +417,10 @@ each page read the three, wrote the token into a `localStorage` key of its own, 
 
 A page in another container has a `localStorage` and a `BroadcastChannel` of its own, not the
 add-on's, in both directions; the extension storages and the messaging are shared. That is why
-`js/wait-background.js` of STG reopens the manage page in the default container: in another one
-the page would never see `inited` in the `localStorage` of the add-on and would wait for a start
-of the background for good, and no event of the channels of the background would reach it
+`js/wait-background.js` of STG reopens the manage page and the options page in the default
+container: in another one the page would never see `inited` in the `localStorage` of the add-on —
+the manage page would wait for a start of the background for good, the options page would stay
+locked (DESIGN-SETTINGS.md §8) — and no event of the channels of the background would reach it
 (DESIGN-LOGGER.md §6, DESIGN-MESSAGES.md §3). The stub pages, which only need messaging, work
 anywhere.
 
@@ -2643,6 +2644,71 @@ R47.02, another window in focus:
     6ms  tabs.update resolved
 ```
 
+### 71. `contextualIdentities.onCreated`, `onUpdated` and `onRemoved` are delivered BEFORE the promise of `create()`, `update()` and `remove()` resolves — a call alone, an `update` made right at the resolve of `create`, five such pairs in a row and three at once (R48.01–R48.04)
+
+From `round-48`, run in December 2026 on Firefox 162. The log keeps the order in which the
+background got the events and the resolves of its own calls: a call is a line of the log, written
+right at its resolve. Order is judged by that order of the lines, not by the clocks, which put an
+event and its resolve into the same millisecond. A container is printed by the name the test gave
+it.
+
+- **Not one event landed after the resolve of its call**: 10 `onCreated`, 10 `onUpdated` and 1
+  `onRemoved`, every one delivered, every one before the resolve.
+- **A container renamed right at the resolve of its creation** — `create` with an intermediate
+  name, then `update` to the final one with nothing awaited in between, the two calls
+  `Containers.createTemporary` of STG makes (R48.02): `onCreated` with the intermediate name comes
+  before `create()` resolves, so before `update()` is called; `onUpdated` with the final name comes
+  before `update()` resolves.
+- **Five such pairs in a row, no pause between them (R48.03)**: the four lines of R48.02 five times
+  over, pair by pair, `r1` to `r5`, in 8 ms.
+- **Three pairs at once (R48.04)**: the calls of the containers interleave — the three creates,
+  then the three updates — and every container keeps the order of its own four lines.
+
+Tested exactly this: containers made and renamed by the add-on's own calls, in the background; a
+deliberately loaded machine was not part of the run.
+
+R48.01, each call alone:
+
+```text
+    0ms  action                          contextualIdentities.create({name: a})
+    0ms  contextualIdentities.onCreated  a
+    0ms  contextualIdentities.create     a  resolved
+    0ms  action                          contextualIdentities.update(a, {name: b})
+    1ms  contextualIdentities.onUpdated  b
+    1ms  contextualIdentities.update     b  resolved
+    0ms  action                          contextualIdentities.remove(b)
+    7ms  contextualIdentities.onRemoved  b
+    7ms  contextualIdentities.remove     b  resolved
+```
+
+R48.02, one container made the way of `Containers.createTemporary`:
+
+```text
+    0ms  action                          create({name: t1 intermediate}), then update(t1, {name: t1 final}) right at its resolve
+    2ms  contextualIdentities.onCreated  t1 intermediate
+    2ms  contextualIdentities.create     t1 intermediate  resolved
+    3ms  contextualIdentities.onUpdated  t1 final
+    3ms  contextualIdentities.update     t1 final  resolved
+```
+
+R48.04, three at once:
+
+```text
+    0ms  action                          three at once: create({name: pN intermediate}), then update(pN, {name: pN final}) right at its resolve
+    1ms  contextualIdentities.onCreated  p1 intermediate
+    1ms  contextualIdentities.create     p1 intermediate  resolved
+    1ms  contextualIdentities.onCreated  p2 intermediate
+    1ms  contextualIdentities.create     p2 intermediate  resolved
+    2ms  contextualIdentities.onCreated  p3 intermediate
+    2ms  contextualIdentities.create     p3 intermediate  resolved
+    3ms  contextualIdentities.onUpdated  p1 final
+    3ms  contextualIdentities.update     p1 final  resolved
+    3ms  contextualIdentities.onUpdated  p2 final
+    3ms  contextualIdentities.update     p2 final  resolved
+    3ms  contextualIdentities.onUpdated  p3 final
+    4ms  contextualIdentities.update     p3 final  resolved
+```
+
 ---
 
 ## Conclusions for the add-on
@@ -2810,6 +2876,13 @@ R47.02, another window in focus:
   starts after it** (§66): at the resolve every tab of the answer is on `about:blank` with status
   `complete`, the state §26 describes, and the window object of `windows.onCreated` still says
   `focused: false`.
+- **The event of an own container call comes before the call resolves** (§71): `onUpdated` of
+  `containers.js` tells the rename of its own new temporary container by the intermediate name the
+  container still has in the memory of the add-on when the event comes. So `update` there writes
+  the new name into that memory at its resolve and never ahead of the call. A name written ahead
+  of the call makes `onUpdated` take the rename for a change of the user: the subscribers of
+  `Containers.onChanged` are told, and the handler of the groups takes a turn of its queue and
+  reads every group for every temporary container.
 
 ## Open questions
 

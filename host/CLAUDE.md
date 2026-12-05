@@ -8,7 +8,7 @@ STGHost is a Delphi VCL application for Windows. It bridges the Firefox extensio
 (`simple-tab-groups@drive4ik`) and **Group Notes** (`stg-plugin-group-notes@drive4ik`) to the file
 system: it saves and returns backups in an arbitrary folder that the extension itself cannot pick.
 
-Lives in the `host/` subfolder of the Simple Tab Groups repository. The root `../CLAUDE.md`
+Lives in the `host/` subfolder of the Simple Tab Groups repository. The root `../AGENTS.md`
 describes the extension itself and does not apply to this Pascal code.
 
 ---

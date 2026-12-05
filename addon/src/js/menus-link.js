@@ -1,17 +1,15 @@
 
-import Listeners from '/js/listeners.js?storage.local.onChanged';
 import * as Constants from '/js/constants.js';
 import * as Menus from '/js/menus.js';
 import * as Containers from '/js/containers.js';
 import * as Tabs from '/js/tabs.js';
 import * as Groups from '/js/groups.js';
-import * as Storage from '/js/storage.js';
+import * as Settings from '/js/settings.js';
 import Logger from '/js/logger.js';
 import Lang from '/js/lang.js';
 
 const CONTEXT = Menus.ContextType.LINK;
 const PARENT_ID = CONTEXT;
-const SETTING_KEYS = ['showContextMenuOnLinks', 'showArchivedGroups'];
 
 const MODULE_NAME = 'menus-link';
 
@@ -19,17 +17,17 @@ const logger = new Logger(MODULE_NAME, {debugOnly: true});
 
 export async function create(withExtra = true) {
     using log = logger.start(create, {withExtra});
-    const settings = await loadSettings();
+    const showContextMenuOnLinks = Settings.get('showContextMenuOnLinks');
 
-    if (settings.showContextMenuOnLinks) {
-        await createMenus(settings);
+    if (showContextMenuOnLinks) {
+        await createMenus();
     }
 
     if (withExtra) {
         // there are no extra menus
     }
 
-    log.log(settings);
+    log.log({showContextMenuOnLinks});
 }
 
 export async function remove(withExtra = true) {
@@ -44,8 +42,7 @@ export async function remove(withExtra = true) {
     }
 }
 
-async function createMenus(settings = null) {
-    settings ??= await loadSettings();
+async function createMenus() {
     const {groups} = await Groups.load();
 
     await Menus.create({
@@ -55,7 +52,7 @@ async function createMenus(settings = null) {
     });
 
     for (const group of groups) {
-        const groupProperties = await Groups.getMenuProperties(group, CONTEXT, settings);
+        const groupProperties = await Groups.getMenuProperties(group, CONTEXT);
 
         await Menus.create({
             ...groupProperties,
@@ -85,14 +82,12 @@ async function removeMenus() {
     await Menus.remove(PARENT_ID);
 }
 
-export async function updateGroup(group, settings = null) {
-    settings ??= await loadSettings();
-
-    if (!settings.showContextMenuOnLinks) {
+export async function updateGroup(group) {
+    if (!Settings.get('showContextMenuOnLinks')) {
         return;
     }
 
-    const groupProperties = await Groups.getMenuProperties(group, CONTEXT, settings);
+    const groupProperties = await Groups.getMenuProperties(group, CONTEXT);
     await Menus.update(groupProperties.id, groupProperties);
 }
 
@@ -110,9 +105,7 @@ export async function groupAdded(group, windowId = null) {
 }
 
 export async function groupRemoved(group) {
-    const settings = await loadSettings();
-
-    if (!settings.showContextMenuOnLinks) {
+    if (!Settings.get('showContextMenuOnLinks')) {
         return;
     }
 
@@ -127,44 +120,43 @@ export async function groupsUpdated(groups) {
 
 // listeners
 export function addListeners() {
-    Listeners.storage.local.onChanged.add(onStorageChanged, {waitListener: false});
+    Settings.on('changed.showContextMenuOnLinks', onShowContextMenuOnLinksChanged);
+    Settings.on('changed.showArchivedGroups', onShowArchivedGroupsChanged);
 }
 
 export function removeListeners() {
-    Listeners.storage.local.onChanged.remove(onStorageChanged);
+    Settings.off(onShowContextMenuOnLinksChanged);
+    Settings.off(onShowArchivedGroupsChanged);
 }
 
-async function onStorageChanged(changes) {
-    if (Storage.isChangedKey('showContextMenuOnLinks', changes, Boolean)) {
-        using transaction = await Menus.transaction('link-settings-changed-context-menu');
+async function onShowContextMenuOnLinksChanged({newValue: showContextMenuOnLinks}) {
+    using transaction = await Menus.transaction('link-settings-changed-context-menu');
 
-        logger.log('onStorageChanged', {showContextMenuOnLinks: changes.showContextMenuOnLinks});
+    logger.log('onShowContextMenuOnLinksChanged', {showContextMenuOnLinks});
 
-        const exists = await Menus.has(PARENT_ID);
+    const exists = await Menus.has(PARENT_ID);
 
-        if (changes.showContextMenuOnLinks.newValue) {
-            exists || await createMenus();
-        } else {
-            exists && await removeMenus();
-        }
+    if (showContextMenuOnLinks) {
+        exists || await createMenus();
+    } else {
+        exists && await removeMenus();
+    }
+}
+
+async function onShowArchivedGroupsChanged({newValue: showArchivedGroups}) {
+    using transaction = await Menus.transaction('link-settings-changed-archived-groups');
+
+    // by the menu, not by its setting (docs/DESIGN-SETTINGS.md §6)
+    if (!await Menus.has(PARENT_ID)) {
+        return;
     }
 
-    if (Storage.isChangedKey('showArchivedGroups', changes, Boolean)) {
-        using transaction = await Menus.transaction('link-settings-changed-archived-groups');
+    logger.log('onShowArchivedGroupsChanged', {showArchivedGroups});
 
-        const settings = await loadSettings();
+    const {groups} = await Groups.load();
 
-        if (!settings.showContextMenuOnLinks) {
-            return;
-        }
-
-        logger.log('onStorageChanged', {showArchivedGroups: changes.showArchivedGroups});
-
-        const {groups} = await Groups.load();
-
-        for (const group of groups) {
-            await updateGroup(group, settings);
-        }
+    for (const group of groups) {
+        await updateGroup(group);
     }
 }
 
@@ -204,9 +196,4 @@ export async function createNewGroup(info, tab) {
     }
 
     log.log(group?.id);
-}
-
-// helpers
-async function loadSettings() {
-    return Storage.get(SETTING_KEYS);
 }

@@ -28,4 +28,11 @@ describe('An add-on without locales', () => {
         assert.throws(() => profile.user.pressCommand('open'), /not a command of the manifest/);
         assert.throws(() => profile.user.clickButton(), {name: 'Error', message: /The add-on has no button/});
     });
+
+    test('launch refuses a manifest the browser does not install, a default_locale without its folder (README, launch; the Firefox sources: Extension.sys.mjs, _promiseLocaleMap, initLocale, initAllLocales)', t => {
+        assert.throws(() => launch(t, {manifest: {default_locale: 'en'}}), {
+            name: 'Error',
+            message: /"default_locale" must correspond to a directory in "_locales\/", not found: _locales\/en\//,
+        });
+    });
 });

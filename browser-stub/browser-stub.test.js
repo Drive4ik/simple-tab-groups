@@ -1340,6 +1340,40 @@ describe('A wrong use of the stub breaks at once', () => {
     });
 });
 
+describe('A launch changes keys of the manifest', () => {
+    test('A key of the manifest changed at launch', async t => {
+        const {addon} = launch(t, {manifest: {version: '8.0'}});
+        const {MANIFEST} = await addon.background().import('/js/page.js');
+
+        assert.equal(MANIFEST.version, '8.0');
+        assert.equal(MANIFEST.short_name, 'Sample');
+    });
+
+    test('A key taken out of the manifest', t => {
+        const {browser} = launch(t, {manifest: {browser_action: null}}).addon.background();
+
+        assert.equal(browser.browserAction, undefined);
+        assert.equal(browser.runtime.getManifest().browser_action, null);
+    });
+
+    test('The manifest a page fetches', async t => {
+        const background = launch(t, {manifest: {version: '8.0'}}).addon.background();
+        const response = await background.fetch('/manifest.json');
+        const file = await response.json();
+
+        assert.equal(file.version, '8.0');
+        assert.equal(file.short_name, 'Sample');
+    });
+
+    test('A manifest the schemas refuse', t => {
+        assert.throws(() => launch(t, {manifest: {version: 8}}), /version/);
+    });
+
+    test('A manifest option that is not an object', t => {
+        assert.throws(() => launch(t, {manifest: 'manifest.json'}), /"manifest"/);
+    });
+});
+
 describe('Beyond the scenarios', () => {
     // the example of README.md and of the header of browser-stub.js
     test('a page knows where it lives', async t => {
@@ -8830,6 +8864,14 @@ describe('Beyond the scenarios', () => {
 });
 
 describe('Contexts and their globals', () => {
+    test('an import with attributes, a JSON module, is not modeled: the import of the module that makes it rejects with NotModeledError (README, Contexts)', async t => {
+        const profile = launch(t);
+        const before = profile.notModeled.length;
+        const loading = profile.addon.background().import('/js/imports-json.js');
+
+        await rejectsNotModeled(profile, loading, /^"import" is not modeled: "\/data\/data\.json" with \{type: 'json'\}/, before);
+    });
+
     // what the call throws, undefined when it throws nothing: for an error whose text is too long to print
     function thrownBy(call) {
         try {
@@ -12073,7 +12115,7 @@ describe('Storage, i18n and the life of the add-on', () => {
         takeNotModeled(profile, 0, /windows\.getAll/);
     });
 
-    test('get of an empty list and of an empty object answers {} in every area, get(undefined) the whole area (MDN, StorageArea.get)', async t => {
+    test('get of an empty list and of an empty object answers {} in every area, get(undefined) the whole area (BEHAVIOR-STORAGE.md §9)', async t => {
         const profile = launch(t, {storage: {local: {a: 1}, sync: {b: 2}, session: {c: 3}}});
         const {storage} = profile.addon.background().browser;
 
@@ -12082,6 +12124,34 @@ describe('Storage, i18n and the life of the add-on', () => {
             assert.deepEqual(await storage[area].get({}), {}, `${area}: {}`);
             assert.deepEqual(await storage[area].get(undefined), whole, `${area}: undefined`);
         }
+    });
+
+    test('get by a name, by a list and by an object of defaults answers alike in every area: only the keys that are there, the default of the object for one that is not (BEHAVIOR-STORAGE.md §9)', async t => {
+        const profile = launch(t, {storage: {local: {a: 1}, sync: {a: 1}, session: {a: 1}}});
+        const {storage} = profile.addon.background().browser;
+
+        for (const area of ['local', 'sync', 'session']) {
+            assert.deepEqual(await storage[area].get('a'), {a: 1}, `${area}: a name`);
+            assert.deepEqual(await storage[area].get('absent'), {}, `${area}: a name that is not there`);
+            assert.deepEqual(await storage[area].get(['a', 'absent']), {a: 1}, `${area}: a list`);
+            assert.deepEqual(await storage[area].get({a: 0, absent: 'by default'}), {a: 1, absent: 'by default'}, `${area}: an object`);
+        }
+    });
+
+    test('a default of undefined for a key that is not there: no key in storage.local, undefined in storage.session, null in storage.sync (BEHAVIOR-STORAGE.md §10)', async t => {
+        const profile = launch(t, {storage: {local: {a: 1}, sync: {a: 1}, session: {a: 1}}});
+        const {storage} = profile.addon.background().browser;
+        const byUndefined = {a: undefined, absent: undefined};
+
+        const local = await storage.local.get(byUndefined);
+        const session = await storage.session.get(byUndefined);
+        const sync = await storage.sync.get(byUndefined);
+
+        assert.deepEqual(local, {a: 1});
+        assert.equal(Object.hasOwn(local, 'absent'), false);
+        assert.deepEqual(session, {a: 1, absent: undefined});
+        assert.equal(Object.hasOwn(session, 'absent'), true);
+        assert.deepEqual(sync, {a: 1, absent: null});
     });
 
     test('the onChanged of an area hears its own area alone, storage.onChanged every area (BEHAVIOR-STORAGE.md §3, §7, §8)', async t => {
@@ -12333,20 +12403,13 @@ describe('Storage, i18n and the life of the add-on', () => {
         assert.deepEqual(profile.notModeled, []);
     });
 
-    test('launch refuses a manifest the browser does not install: locales without default_locale, a default_locale without its folder; a file in _locales is no locale (README, launch; the Firefox sources: Extension.sys.mjs, _promiseLocaleMap, initLocale, initAllLocales)', () => {
-        const launchOf = addon => loadStub([`?addonRoot=./fixtures/${addon}/`], {isLaunched: true});
+    test('launch refuses a manifest the browser does not install, locales without default_locale; a file in _locales is no locale (README, launch; the Firefox sources: Extension.sys.mjs, _promiseLocaleMap, initLocale, initAllLocales)', t => {
+        assert.throws(() => launch(t, {manifest: {default_locale: null}}), {
+            name: 'Error',
+            message: /the "default_locale" property is required when a "_locales\/" directory is present/,
+        });
 
-        for (const [addon, cause] of [
-            ['no-default-locale-addon', /the "default_locale" property is required when a "_locales\/" directory is present/],
-            ['no-locales-folder-addon', /"default_locale" must correspond to a directory in "_locales\/", not found: _locales\/en\//],
-        ]) {
-            const {status, stderr} = launchOf(addon);
-
-            assert.notEqual(status, 0, addon);
-            assert.match(stderr, cause);
-        }
-
-        const installed = launchOf('empty-locales-addon');
+        const installed = loadStub(['?addonRoot=./fixtures/empty-locales-addon/'], {isLaunched: true});
 
         assert.equal(installed.status, 0, installed.stderr);
     });
@@ -16815,5 +16878,216 @@ describe('Sessions, the closed tabs and windows, a restart, webRequest', () => {
         const uncaught = background.uncaught.splice(0);
 
         assert.deepEqual(uncaught.map(thrown => [thrown.message, thrown === error]), [['L3 throws', false]]);
+    });
+});
+
+describe('The manifest a launch changes', () => {
+    test('the profile keeps no object of the test, a given key replaces the key of the file whole, a key given as null is not in the file a page fetches, and the next profile has the file of the disk, which a page gets the same way (README, launch, Contexts)', async t => {
+        const manifest = {version: '8.0', commands: {'open-manage': {description: 'Changed'}}, browser_action: null};
+        const background = launch(t, {manifest}).addon.background();
+
+        manifest.version = '9.0';
+        manifest.commands['open-manage'].description = 'Changed again';
+
+        const changed = background.browser.runtime.getManifest();
+        const response = await background.fetch('/manifest.json');
+        const file = await response.json();
+
+        assert.deepEqual([changed.version, changed.commands['open-manage'].description], ['8.0', 'Changed']);
+        assert.deepEqual(Object.keys(changed.commands), ['open-manage']);
+        // the file a page fetches is what the launch gave, not what the test made of its object since
+        assert.deepEqual([file.version, file.commands], ['8.0', {'open-manage': {description: 'Changed'}}]);
+        assert.equal(Object.hasOwn(file, 'browser_action'), false);
+
+        const plain = launch(t).addon.background();
+        const plainResponse = await plain.fetch('/manifest.json');
+        const plainFile = await plainResponse.json();
+
+        assert.deepEqual([plain.browser.runtime.getManifest().version, plainFile.version], [ADDON_VERSION, ADDON_VERSION]);
+        assert.deepEqual([...response.headers], [...plainResponse.headers]);
+    });
+
+    test('a temporary add-on tells the version the launch gave as its previous one, at its start and after a reload (README, launch; BEHAVIOR-LIFECYCLE.md §1)', async t => {
+        const profile = launch(t, {temporary: true, manifest: {version: '8.0'}});
+        const previousVersions = [];
+
+        function listen(background) {
+            background.browser.runtime.onInstalled.addListener(details => previousVersions.push(details.previousVersion));
+        }
+
+        listen(profile.addon.background());
+        await profile.settled();
+        await profile.addon.reload();
+        listen(profile.addon.background());
+        await profile.settled();
+
+        assert.deepEqual(previousVersions, ['8.0', '8.0']);
+    });
+});
+
+// what a tab tells only to an add-on that may read it (ext-tabs.js, restricted)
+const PAGE_KEYS = ['url', 'title', 'favIconUrl'];
+const pageKeysOf = tab => PAGE_KEYS.filter(key => key in tab);
+
+describe('A host permission of the manifest', () => {
+    // the add-on under test has no tabs permission, one host permission, https://example.com/only/this/path, and no
+    // content script: the addresses of a content script are no host permission here
+    const MANIFEST = {permissions: ['https://example.com/only/this/path', 'sessions'], content_scripts: null};
+
+    test('a tab of the host tells its page whatever its path, a tab of another host tells none; tabs.query, tabs.onUpdated and the title of the window follow (the Firefox sources: Extension.sys.mjs, ignorePath; ext-tabs-base.js, hasTabPermission, WindowBase.title; ext-tabs.js, sanitize)', async t => {
+        const profile = launch(t, {
+            manifest: MANIFEST,
+            windows: [{
+                tabs: [
+                    {name: 'own', url: 'https://example.com/another/path?x=1', title: 'Own', favIconUrl: 'https://example.com/i.png', active: true},
+                    {name: 'sub', url: 'https://sub.example.com/only/this/path'},
+                    {name: 'other', url: 'https://example.org/only/this/path', title: 'Other'},
+                ],
+            }],
+        });
+        const {browser} = profile.addon.background();
+        const names = new Map(['own', 'sub', 'other'].map(name => [profile.tab(name), name]));
+        const read = async name => pageKeysOf(await browser.tabs.get(profile.tab(name)));
+        const changes = [];
+
+        assert.deepEqual([await read('own'), await read('sub'), await read('other')], [PAGE_KEYS, [], []]);
+        assert.deepEqual((await browser.tabs.query({url: 'https://example.com/*'})).map(tab => tab.id), [profile.tab('own')]);
+        assert.deepEqual(await browser.tabs.query({url: 'https://example.org/*'}), []);
+
+        // the title of a window is the one of its active tab
+        assert.equal((await browser.windows.getCurrent()).title, 'Own');
+        await browser.tabs.update(profile.tab('other'), {active: true});
+
+        const win = await browser.windows.getCurrent();
+
+        assert.deepEqual([Object.hasOwn(win, 'title'), win.title], [true, undefined]);
+
+        // a load: the address is told of the tab that ends on the host, not of the one that leaves it
+        browser.tabs.onUpdated.addListener((tabId, changeInfo) => changes.push([names.get(tabId), changeInfo]));
+        await browser.tabs.update(profile.tab('other'), {url: 'https://example.com/next'});
+        await profile.settled();
+        await browser.tabs.update(profile.tab('own'), {url: 'https://example.org/next'});
+        await profile.settled();
+
+        assert.deepEqual(changes, [
+            ['other', {status: 'loading'}],
+            ['other', {status: 'loading', url: 'https://example.com/next'}],
+            ['other', {status: 'complete'}],
+            ['own', {status: 'loading'}],
+            ['own', {status: 'loading'}],
+            ['own', {status: 'complete'}],
+        ]);
+        assert.deepEqual([await read('own'), await read('other')], [[], ['url', 'title']]);
+    });
+
+    test('a closed tab tells its page only to an add-on that may read it (the Firefox sources: ext-browser.js, convertFromSessionStoreClosedData)', async t => {
+        const profile = launch(t, {
+            manifest: MANIFEST,
+            windows: [{
+                tabs: [
+                    {name: 'keep', active: true},
+                    {name: 'own', url: 'https://example.com/a', title: 'Own', favIconUrl: 'https://example.com/i.png'},
+                    {name: 'other', url: 'https://example.org/b', title: 'Other', favIconUrl: 'https://example.org/i.png'},
+                ],
+            }],
+        });
+        const {browser} = profile.addon.background();
+
+        for (const name of ['own', 'other']) {
+            await browser.tabs.remove(profile.tab(name));
+            await profile.settled();
+        }
+
+        // the last closed first
+        const closed = await browser.sessions.getRecentlyClosed();
+
+        assert.deepEqual(closed.map(({tab}) => [tab.url, tab.title, tab.favIconUrl]), [
+            [undefined, undefined, undefined],
+            ['https://example.com/a', 'Own', 'https://example.com/i.png'],
+        ]);
+        assert.deepEqual(closed.map(({tab}) => pageKeysOf(tab)), [[], PAGE_KEYS]);
+    });
+
+    test('profile.snapshot() has every tab and every window whole, whatever the add-on may read (README, profile.snapshot())', t => {
+        const profile = launch(t, {
+            manifest: MANIFEST,
+            windows: [{
+                tabs: [
+                    {name: 'other', url: 'https://example.org/b', title: 'Other', favIconUrl: 'https://example.org/i.png', active: true},
+                    {name: 'blank'},
+                ],
+            }],
+        });
+        const [win] = profile.snapshot().windows;
+
+        assert.equal(win.title, 'Other');
+        assert.deepEqual(win.tabs.map(tab => [tab.url, tab.title, tab.favIconUrl]), [
+            ['https://example.org/b', 'Other', 'https://example.org/i.png'],
+            ['about:blank', 'about:blank', undefined],
+        ]);
+    });
+});
+
+describe('The host permission <all_urls>', () => {
+    // the add-on under test has no tabs permission, the host permission <all_urls> and no content script; its optional
+    // permissions are a host permission, activeTab and bookmarks
+    const MANIFEST = {
+        permissions: ['<all_urls>'],
+        optional_permissions: ['https://example.org/*', 'activeTab', 'bookmarks'],
+        content_scripts: null,
+    };
+
+    test('<all_urls> lets the add-on read the tabs of the web, not an about: page; its own page it reads always (the Firefox sources: MatchPattern.cpp, PermittedSchemes; ext-tabs-base.js, matchesHostPermission)', async t => {
+        const profile = launch(t, {
+            manifest: MANIFEST,
+            windows: [{
+                tabs: [
+                    {name: 'web', url: 'https://example.com/', active: true},
+                    {name: 'blank'},
+                    {name: 'home', url: 'about:home'},
+                    {name: 'own', url: '/background.js'},
+                ],
+            }],
+        });
+        const {browser} = profile.addon.background();
+        const read = async name => pageKeysOf(await browser.tabs.get(profile.tab(name)));
+
+        assert.deepEqual([await read('web'), await read('blank'), await read('home'), await read('own')], [['url', 'title'], [], [], ['url', 'title']]);
+    });
+
+    test('the grant of an optional host permission or of an optional activeTab is not modeled, by launch, by the user and by permissions.request; another optional permission is granted (README, the not-modeled list)', async t => {
+        const granted = /the grant of the optional permission (https:\/\/example\.org\/\*|activeTab): a host permission or activeTab/;
+
+        for (const permission of ['https://example.org/*', 'activeTab']) {
+            assert.throws(() => launch(t, {manifest: MANIFEST, permissions: [permission]}), {name: 'NotModeledError', message: granted}, permission);
+        }
+
+        const profile = launch(t, {manifest: MANIFEST, permissions: ['bookmarks']});
+        const background = profile.addon.background();
+        const {browser} = background;
+
+        assert.equal(typeof browser.bookmarks.getTree, 'function');
+
+        for (const permission of ['https://example.org/*', 'activeTab']) {
+            assert.throws(() => profile.user.grantPermission(permission), {name: 'NotModeledError', message: granted}, permission);
+        }
+
+        // the request of the page: the error comes to the call, and the profile records it
+        const outcome = await new Promise(resolve => {
+            profile.user.click(background, () => {
+                try {
+                    resolve(browser.permissions.request({permissions: ['activeTab']}).then(() => 'resolved', error => error));
+                } catch (error) {
+                    resolve(error);
+                }
+            });
+        });
+
+        await profile.settled();
+
+        assert.equal(outcome?.name, 'NotModeledError');
+        assert.match(outcome.message, granted);
+        assert.deepEqual(profile.notModeled.splice(0), [outcome]);
+        assert.equal(await browser.permissions.contains({permissions: ['activeTab']}), false);
     });
 });

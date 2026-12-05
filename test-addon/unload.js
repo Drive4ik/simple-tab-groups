@@ -35,7 +35,7 @@ const outcome = run => {
 const describe = value => value === null ? 'null' : typeof value === 'object' ? 'window' : typeof value;
 const report = event => browser.runtime.sendMessage({report: name, instance, event});
 
-let backgroundPage = null; // what runtime.getBackgroundPage() resolved with, as backgroundSelf of js/background.js
+let backgroundPage = null; // what runtime.getBackgroundPage() resolved with
 const port = browser.runtime.connect({name: `reload: ${name}`});
 
 port.onDisconnect.addListener(() => record('port.onDisconnect', `port.error: ${port.error?.message ?? 'null'}`));

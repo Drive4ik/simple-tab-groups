@@ -1,6 +1,4 @@
 <script>
-import Vue from 'vue';
-
 // import popup from '../components/popup.vue';
 import popupHelpers from '../components/popup-helpers.vue';
 import editGroupPopup from './edit-group-popup.vue';
@@ -12,7 +10,6 @@ import contextMenuGroup from '../components/context-menu-group.vue';
 
 import '/js/prefixed-storage.js';
 import * as Constants from '/js/constants.js';
-import Logger from '/js/logger.js';
 import Lang from '/js/lang.js';
 import * as Containers from '/js/containers.js';
 import * as Groups from '/js/groups.js';
@@ -21,15 +18,10 @@ import * as Utils from '/js/utils.js';
 import * as Cloud from '/js/sync/cloud/cloud.js';
 
 import defaultGroupMixin from '/js/mixins/default-group.mixin.js';
-import globalMixin from '/js/mixins/global.mixin.js';
 import optionsMixin from '/js/mixins/options.mixin.js';
 import popupHelpersMixin from '/js/mixins/popup-helpers.mixin.js';
 import syncCloudMixin from '/js/mixins/sync-cloud.mixin.js';
 import tabGroupsMixin from '/js/mixins/tab-groups.mixin.js';
-
-window.logger = new Logger(Constants.PAGES.current);
-Vue.config.errorHandler = (error, vm, info) => window.logger.handleError(error, info);
-Vue.mixin(globalMixin);
 
 const storage = localStorage.create(Constants.MODULES.POPUP);
 
@@ -50,9 +42,6 @@ export default {
     data() {
         return {
             extraAvailableTabKeys: ['lastAccessed', 'audible', 'mutedInfo'],
-            optionsWatchKeys: Constants.POPUP_SETTINGS_MENU_ITEMS
-                .map(item => item.optionsCheckbox && item.key)
-                .filter(Boolean),
 
             SECTION_SEARCH,
             SECTION_GROUPS_LIST,
@@ -86,12 +75,9 @@ export default {
     async mounted() {
         using log = window.logger.start('mounted');
 
-        await Promise.all([
-            this.optionsLoadPromise,
-            this.tabGroupsPromise,
-        ]);
+        await this.tabGroupsPromise;
 
-        log.log('options and tab groups loaded');
+        log.log('tab groups loaded');
 
         await this.$nextTick();
 
@@ -107,10 +93,13 @@ export default {
         isLoading() {
             document.getElementById('loading').classList.toggle('is-hidden', !this.isLoading);
         },
-        'options.fullPopupWidth'(fullPopupWidth) {
-            if (!this.PAGES.isSidebar) {
-                document.documentElement.classList.toggle('full-popup-width', fullPopupWidth);
-            }
+        'options.fullPopupWidth': {
+            handler(fullPopupWidth) {
+                if (!this.PAGES.isSidebar) {
+                    document.documentElement.classList.toggle('full-popup-width', fullPopupWidth);
+                }
+            },
+            immediate: true,
         },
         section() {
             this.clearTabSelection();
@@ -222,7 +211,7 @@ export default {
                 .$on('drag-moving', (item, isMoving) => item.isMoving = isMoving)
                 .$on('drag-over', (item, isOver) => item.isOver = isOver);
 
-            Cloud.on('sync-error', async result => {
+            Cloud.on('fail.sync', async result => {
                 if (this.syncCloudProgress < 5) { // for better visibility of the progress bar
                     this.syncCloudProgress = 15;
                 }
@@ -288,7 +277,7 @@ export default {
 
         async createNewGroup(tabIds, proposalTitle, applyGroupWithTabId) {
             if (this.options.alwaysAskNewGroupName) {
-                const {defaultGroupProps} = await Groups.getDefaults();
+                const {defaultGroupProps} = Groups.getDefaults();
                 proposalTitle = Groups.createTitle(proposalTitle, null, defaultGroupProps);
                 proposalTitle = await this.prompt(this.lang('createNewGroup'), proposalTitle);
 

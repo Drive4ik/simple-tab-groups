@@ -3,7 +3,7 @@ import './prefixed-storage.js';
 import Logger from './logger.js';
 import Lang from '/js/lang.js';
 import * as Constants from './constants.js';
-import * as Storage from './storage.js';
+import * as Settings from './settings.js';
 import * as Permissions from './permissions.js';
 import * as Extensions from './extensions.js';
 
@@ -83,9 +83,7 @@ async function findGroup(group, parentId, createIfNeed = false) {
 }
 
 async function getGroup(group, createIfNeed) {
-    const {defaultBookmarksParent} = await Storage.get('defaultBookmarksParent');
-
-    const rootBookmark = await findGroup(ROOT, defaultBookmarksParent, createIfNeed);
+    const rootBookmark = await findGroup(ROOT, Settings.get('defaultBookmarksParent'), createIfNeed);
 
     if (rootBookmark) {
         return findGroup(group, rootBookmark.id, createIfNeed);

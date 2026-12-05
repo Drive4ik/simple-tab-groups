@@ -10,7 +10,8 @@ import Logger from './logger.js';
 import Notification from './notification.js';
 import Lang from './lang.js';
 import * as ContainersBroadcast from './broadcast.js?channel=containers';
-import * as Storage from './storage.js';
+import * as Settings from './settings.js';
+import sharedState from './shared-state.js';
 
 const logger = new Logger('Containers');
 
@@ -19,24 +20,9 @@ export const DEFAULT = {
     name: Lang('noContainerTitle'),
 };
 const TEMPORARY_SUFIX = '\u229E\u200D\u23F3'; // ⊞ + glue + ⏳
-const SHARED_KEY = Symbol.for('__ext_containers_shared_state__');
-const shared = self[SHARED_KEY] ??= {
-    containers: await load(),
-    onChangedListeners: new Set(),
-    TEMPORARY: {
-        color: 'toolbar',
-        colorCode: false,
-        cookieStoreId: Constants.TEMPORARY_CONTAINER,
-        icon: Constants.TEMPORARY_CONTAINER_ICON,
-        iconUrl: ConstantsBrowser.getContainerIconUrl(Constants.TEMPORARY_CONTAINER_ICON),
-        name: await Storage.get('temporaryContainerTitle')
-            .then(data => data.temporaryContainerTitle || Promise.reject(new Error('is empty')))
-            .catch(e => {
-                logger.error("can't get temporaryContainerTitle from storage", e);
-                return Lang('temporaryContainerTitle');
-            }),
-    },
-};
+
+// one state for the instances of the module, the one with the listeners and the ones without (docs/DESIGN-MODULES.md §2)
+const shared = await sharedState('containers', load);
 
 export const TEMPORARY = shared.TEMPORARY;
 const containers = shared.containers;
@@ -45,24 +31,21 @@ const contextParams = new URL(import.meta.url).searchParams;
 
 if (contextParams.has('add-listeners')) {
     addListeners();
-} else {
-    ContainersBroadcast.on('updated', ({data}) => {
-        if (data.temporaryContainerTitle) {
-            TEMPORARY.name = data.temporaryContainerTitle;
-            logger.log('temporaryContainerTitle updated from broadcast');
-        }
 
-        if (data.containers) {
-            Object.keys(containers).forEach(cookieStoreId => delete containers[cookieStoreId]);
-            Object.assign(containers, data.containers);
-            logger.log('containers updated from broadcast');
-            processOnChangedListeners();
-        }
+    Settings.on('changed.temporaryContainerTitle', ({newValue, oldValue}) => updateTemporaryContainerTitle(newValue, oldValue));
+} else {
+    Settings.on('changed.temporaryContainerTitle', ({newValue}) => TEMPORARY.name = newValue);
+
+    ContainersBroadcast.on('updated', ({containers: updatedContainers}) => {
+        Object.keys(containers).forEach(cookieStoreId => delete containers[cookieStoreId]);
+        Object.assign(containers, updatedContainers);
+        logger.log('containers updated from broadcast');
+        processOnChangedListeners();
     });
 }
 
-function broadcastUpdate(data) {
-    ContainersBroadcast.send({action: 'updated', data}, {includeSelf: false});
+function broadcastUpdate() {
+    ContainersBroadcast.send({action: 'updated', containers}, {includeSelf: false});
 }
 
 function addListeners() {
@@ -77,8 +60,24 @@ export function removeListeners() {
     Listeners.contextualIdentities.onRemoved.remove(onRemoved);
 }
 
+// the shared state of the module
 async function load() {
-    using log = logger.start(load);
+    return {
+        containers: await loadContainers(),
+        onChangedListeners: new Set(),
+        TEMPORARY: {
+            color: 'toolbar',
+            colorCode: false,
+            cookieStoreId: Constants.TEMPORARY_CONTAINER,
+            icon: Constants.TEMPORARY_CONTAINER_ICON,
+            iconUrl: ConstantsBrowser.getContainerIconUrl(Constants.TEMPORARY_CONTAINER_ICON),
+            name: Settings.get('temporaryContainerTitle'),
+        },
+    };
+}
+
+async function loadContainers() {
+    using log = logger.start(loadContainers);
 
     let result = {};
 
@@ -99,7 +98,7 @@ function onCreated({contextualIdentity}) {
         return;
     }
 
-    broadcastUpdate({containers});
+    broadcastUpdate();
     processOnChangedListeners();
 }
 
@@ -121,7 +120,7 @@ function onUpdated({contextualIdentity}) {
         return;
     }
 
-    broadcastUpdate({containers});
+    broadcastUpdate();
     processOnChangedListeners();
 }
 
@@ -132,7 +131,7 @@ async function onRemoved({contextualIdentity}) {
         return;
     }
 
-    broadcastUpdate({containers});
+    broadcastUpdate();
     processOnChangedListeners();
 }
 
@@ -176,7 +175,7 @@ export async function createTemporary() {
         name: createTemporaryName(cookieStoreId),
     }).catch(log.catch("can't update"));
 
-    broadcastUpdate({containers});
+    broadcastUpdate();
 
     log.log(cookieStoreId);
 
@@ -189,8 +188,9 @@ export async function create(details) {
     return contextualIdentity;
 }
 
+// the new name goes into the memory at the resolve, never ahead of the call: onUpdated comes before the resolve
+// and tells an own new temporary container by the old, intermediate name (docs/BEHAVIOR-CREATE-TABS.md §71)
 async function update(cookieStoreId, details) {
-    Object.assign(containers[cookieStoreId], details); // TODO check if need
     const contextualIdentity = await browser.contextualIdentities.update(cookieStoreId, details);
     containers[cookieStoreId] = contextualIdentity;
     return contextualIdentity;
@@ -233,7 +233,7 @@ export async function findExistOrCreateSimilar(cookieStoreId, containerData = nu
                     icon: containerData.icon,
                 });
                 storageMap.set(cookieStoreId, csId);
-                broadcastUpdate({containers});
+                broadcastUpdate();
             }
         } else {
             storageMap.set(cookieStoreId, (await createTemporary()).cookieStoreId);
@@ -284,11 +284,12 @@ export function query(params = {}) {
 export function getToExport(storageData) {
     const containersToExport = new Set;
 
-    for (const group of storageData.groups) {
-        group.tabs.forEach(tab => containersToExport.add(tab.cookieStoreId));
+    // the default group names containers too; it holds only the keys the user changed
+    for (const group of [...storageData.groups, storageData.defaultGroupProps]) {
+        group.tabs?.forEach(tab => containersToExport.add(tab.cookieStoreId));
         containersToExport.add(group.newTabContainer);
-        group.catchTabContainers.forEach(cookieStoreId => containersToExport.add(cookieStoreId));
-        group.excludeContainersForReOpen.forEach(cookieStoreId => containersToExport.add(cookieStoreId));
+        group.catchTabContainers?.forEach(cookieStoreId => containersToExport.add(cookieStoreId));
+        group.excludeContainersForReOpen?.forEach(cookieStoreId => containersToExport.add(cookieStoreId));
     }
 
     for (const cookieStoreId of containersToExport) {
@@ -336,7 +337,7 @@ export function mapDefaultContainer(storageData, defaultCookieStoreId) {
         }
     }
 
-    storageData.groups?.forEach(normalize);
+    storageData.groups.forEach(normalize);
 
     normalize(storageData.defaultGroupProps);
 }
@@ -351,18 +352,20 @@ export async function removeTemporaryUnusedBy(tabs) {
 
     await remove(tempContainersToRemove).catch(log.catch("can't remove"));
 
-    broadcastUpdate({containers});
+    broadcastUpdate();
 
     log.log('removed count:', tempContainersToRemove.length);
 }
 
-export async function updateTemporaryContainerTitle(temporaryContainerTitle) {
-    using log = logger.start(updateTemporaryContainerTitle, {temporaryContainerTitle});
+// by the old title, the memory may hold the new one already (docs/DESIGN-SETTINGS.md §6)
+export async function updateTemporaryContainerTitle(title, oldTitle) {
+    using log = logger.start(updateTemporaryContainerTitle, {temporaryContainerTitle: title});
 
-    // find temporary containers before update title
-    const cookieStoreIds = Object.keys(containers).filter(cookieStoreId => isTemporary(cookieStoreId));
+    const cookieStoreIds = oldTitle === undefined
+        ? []
+        : Object.keys(containers).filter(cookieStoreId => containers[cookieStoreId].name === createTemporaryName(cookieStoreId, oldTitle));
 
-    TEMPORARY.name = temporaryContainerTitle;
+    TEMPORARY.name = title;
 
     if (contextParams.has('add-listeners')) {
         Listeners.contextualIdentities.onUpdated.remove(onUpdated);
@@ -378,18 +381,14 @@ export async function updateTemporaryContainerTitle(temporaryContainerTitle) {
         Listeners.contextualIdentities.onUpdated.add(onUpdated, {waitListener: false});
     }
 
-    const broadcastUpdateData = {temporaryContainerTitle};
-
     if (cookieStoreIds.length) {
-        broadcastUpdateData.containers = containers;
+        broadcastUpdate();
     }
-
-    broadcastUpdate(broadcastUpdateData);
 
     log.log('updated count:', cookieStoreIds.length);
 }
 
-function createTemporaryName(cookieStoreId) {
+function createTemporaryName(cookieStoreId, title = TEMPORARY.name) {
     const [containerId = cookieStoreId] = /\d+$/.exec(cookieStoreId) ?? [];
-    return `${TEMPORARY.name} ${containerId}`;
+    return `${title} ${containerId}`;
 }

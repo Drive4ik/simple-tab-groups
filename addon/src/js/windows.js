@@ -2,7 +2,6 @@ import Listeners, {getExtensionStartTime} from './listeners.js\
 ?windows.onCreated={"keepAllPending":true}\
 &windows.onFocusChanged\
 &windows.onRemoved\
-&storage.local.onChanged\
 ';
 import Logger from './logger.js';
 import Queue from './queue.js';
@@ -19,18 +18,16 @@ import * as Utils from './utils.js';
 import * as Cache from './cache.js';
 import * as MenusMain from '/js/menus-main.js';
 import * as Storage from './storage.js';
+import * as Settings from './settings.js';
 
 export {on, off} from './broadcast.js?channel=windows';
 
 const logger = new Logger('Windows');
 const mainStorage = localStorage.create(Constants.MODULES.BACKGROUND);
-const settings = await Storage.get(['createNewGroupWhenOpenNewWindow']);
 const restoreTabsOnRemoved = [];
 const skip = {
     nextCreation: false,
 };
-
-Listeners.storage.local.onChanged.add(onStorageChanged, {waitListener: false});
 
 export function addListeners(options) {
     Listeners.windows.onCreated.add(onCreated, options);
@@ -448,7 +445,7 @@ async function onCreated(win) {
         return;
     }
 
-    if (!win.groupId && settings.createNewGroupWhenOpenNewWindow) {
+    if (!win.groupId && Settings.get('createNewGroupWhenOpenNewWindow')) {
         // TODO if window restored with tabs, do not create new group
         log.log('create new group into window', win.id);
         const newGroup = await Groups.add(win.id);
@@ -531,12 +528,6 @@ async function onRemoved(windowId) {
     if (groupId) {
         const {group} = await Groups.load(groupId);
         await MenusMain.groupUnloaded(group);
-    }
-}
-
-function onStorageChanged(changes) {
-    if (Storage.isChangedKey('createNewGroupWhenOpenNewWindow', changes, Boolean)) {
-        settings.createNewGroupWhenOpenNewWindow = changes.createNewGroupWhenOpenNewWindow.newValue;
     }
 }
 

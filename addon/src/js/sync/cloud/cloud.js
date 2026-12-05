@@ -18,8 +18,9 @@ import * as CloudBroadcast from '/js/broadcast.js?channel=cloud';
 import * as SyncStorage from '../sync-storage.js';
 import * as NewCloudGroups from '../new-cloud-groups.js';
 import * as Storage from '/js/storage.js';
-import Migration, {stampVersion} from '/js/migration.js';
-import backgroundSelf from '/js/background.js';
+import * as Settings from '/js/settings.js';
+import * as AddonData from '/js/addon-data.js';
+import Migration, {getMissingDataKeys} from '/js/migration.js';
 
 export {on, off} from '/js/broadcast.js?channel=cloud';
 
@@ -73,12 +74,12 @@ export async function synchronization(trust = null, revision = null) {
     try {
         inProgress = true;
 
-        send('sync-start');
+        send('start.sync');
 
         const syncRes = await sync(trust, revision, progress => {
             lastProgress = progress;
             log.log('progress', progress);
-            send('sync-progress', {progress});
+            send('progress.sync', {progress});
         });
 
         syncResult.ok = true;
@@ -87,7 +88,7 @@ export async function synchronization(trust = null, revision = null) {
 
         delete storage.lastError;
 
-        send('sync-end', syncResult);
+        send('success.sync', syncResult);
     } catch (e) {
         syncResult.temporary = e.temporary ?? false;
         syncResult.retryAfter = e.retryAfter ?? null;
@@ -96,12 +97,12 @@ export async function synchronization(trust = null, revision = null) {
 
         storage.lastError = String(e);
 
-        send('sync-error', syncResult);
+        send('fail.sync', syncResult);
 
         log.error('cant sync', e);
     } finally {
         inProgress = false;
-        send('sync-finish', syncResult);
+        send('finish.sync', syncResult);
     }
 
     return syncResult;
@@ -140,7 +141,7 @@ async function sync(trust = null, revision = null, progressFunc = null) {
         throw log.error('unknown source of trust argument');
     }
 
-    const {syncOptionsLocation} = await Storage.get('syncOptionsLocation');
+    const syncOptionsLocation = Settings.get('syncOptionsLocation');
 
     if (syncOptionsLocation === Constants.SYNC_STORAGE_FSYNC) {
         if (!SyncStorage.IS_AVAILABLE) {
@@ -155,7 +156,7 @@ async function sync(trust = null, revision = null, progressFunc = null) {
     try {
         syncOptions = syncOptionsLocation === Constants.SYNC_STORAGE_FSYNC
             ? await SyncStorage.get()
-            : await Storage.get(null, Constants.DEFAULT_SYNC_OPTIONS);
+            : await Storage.get(Constants.DEFAULT_SYNC_OPTIONS);
     } catch (error) {
         throw log.error('get sync options', error);
     }
@@ -228,26 +229,24 @@ async function sync(trust = null, revision = null, progressFunc = null) {
     };
 
     let syncResult;
+    let isGroupsChanged;
 
     // one queue turn for the snapshot, the merge and the local save: edits made while the tabs
     // are applied and the gist is uploaded land after the turn and win over the stale snapshot
     await Groups.save(async () => {
-        const localData = await Promise.all([Storage.get(), Groups.load(null, true)])
-            .then(([data, {groups}]) => {
-                stampVersion(data);
-                data.groups = groups;
-                data.containers = Containers.getToExport(data);
-                Containers.mapDefaultContainer(data, Constants.DEFAULT_COOKIE_STORE_ID_FIREFOX);
-                return data;
-            });
+        const localData = await AddonData.load();
+        const groupIdsBefore = groupIdsInRow(localData.groups);
+
+        Containers.mapDefaultContainer(localData, Constants.DEFAULT_COOKIE_STORE_ID_FIREFOX);
 
         const localGroupIds = new Set(localData.groups.map(group => group.id));
         syncContext.newCloudGroupIds = NewCloudGroups.getIds().intersection(localGroupIds);
 
         progressFunc?.(46);
 
+        // the first gist is made of the keys of the cloud: no local-only setting (docs/DESIGN-CLOUD-UPLOAD.md §6)
         if (!cloudData) {
-            cloudData = JSON.clone(localData);
+            cloudData = Object.fromEntries([...Constants.CLOUD_DATA_KEYS, 'containers'].map(key => [key, structuredClone(localData[key])]));
             cloudData.groups = cloudData.groups.filter(group => group.uploadToCloud);
         }
 
@@ -258,21 +257,27 @@ async function sync(trust = null, revision = null, progressFunc = null) {
             syncResult.changes.cloud = true;
         }
 
-        if (syncResult.changes.groupsToRemove.size) {
-            syncResult.changes.local = true;
+        isGroupsChanged = syncResult.changes.local.groupIds.size > 0 || groupIdsInRow(syncResult.localData.groups) !== groupIdsBefore;
+
+        // before the settings: the default group names the container too
+        Containers.mapDefaultContainer(syncResult.localData, Constants.DEFAULT_COOKIE_STORE_ID);
+
+        const {settingKeys} = syncResult.changes.local;
+
+        // only the settings the merge changed: one saved meanwhile is not overwritten (docs/DESIGN-SETTINGS.md §6)
+        if (settingKeys.size) {
+            await Settings.save(Object.fromEntries(Array.from(settingKeys, key => [key, syncResult.localData[key]])));
         }
 
-        if (!syncResult.changes.local) {
+        if (!isGroupsChanged) {
             return null;
         }
 
-        Containers.mapDefaultContainer(syncResult.localData, Constants.DEFAULT_COOKIE_STORE_ID);
-
-        await backgroundSelf.saveOptions(syncResult.localData);
-
         // the groups doomed by the cloud stay in storage until Groups.remove closes their tabs below
-        return [...syncResult.localData.groups, ...syncResult.changes.groupsToRemove.values()];
+        return [...syncResult.localData.groups, ...syncResult.changes.local.groupsToRemove];
     });
+
+    const localChanges = syncResult.changes.local;
 
     // unlink loaded archived groups
     for (const group of syncResult.localData.groups) {
@@ -288,22 +293,22 @@ async function sync(trust = null, revision = null, progressFunc = null) {
     progressFunc?.(48);
 
     // remove unnecessary groups
-    if (syncResult.changes.groupsToRemove.size) {
-        await Groups.remove(syncResult.changes.groupsToRemove);
+    if (localChanges.groupsToRemove.size) {
+        await Groups.remove(Array.from(localChanges.groupsToRemove, group => group.id));
     }
 
     progressFunc?.(50);
 
     // remove unnecessary tabs
-    if (syncResult.changes.tabsToRemove.size) {
-        await Tabs.remove(Array.from(syncResult.changes.tabsToRemove));
+    if (localChanges.tabsToRemove.size) {
+        await Tabs.remove(Array.from(localChanges.tabsToRemove));
     }
 
     progressFunc?.(52);
 
-    if (syncResult.changes.local) {
+    if (isGroupsChanged) {
         for (const group of syncResult.localData.groups) {
-            if (group.isArchive) {
+            if (group.isArchive || !localChanges.groupIds.has(group.id)) {
                 continue;
             }
 
@@ -329,6 +334,8 @@ async function sync(trust = null, revision = null, progressFunc = null) {
 
         const {groups} = await Groups.load();
         await MenusMain.groupsUpdated(groups);
+
+        Groups.sendUpdatedAll();
     }
 
     // after the tabs from the cloud are created - DESIGN-CLOUD-UPLOAD.md §1 "Sync memory"
@@ -382,6 +389,7 @@ async function sync(trust = null, revision = null, progressFunc = null) {
 
     delete syncResult.localData;
     delete syncResult.cloudData;
+    delete syncResult.changes;
 
     return syncResult;
 }
@@ -394,26 +402,51 @@ async function syncData(localData, cloudData, sourceOfTruth, syncContext, progre
 
     progressFunc?.(0);
 
-    const resultMigrate = await Migration(cloudData);
+    // the data of the gist in the shape of the add-on (docs/DESIGN-CLOUD-UPLOAD.md §7)
+    const stubByIndex = extractGroupStubs(cloudData.groups);
+
+    const resultMigrate = await Migration(cloudData, Constants.DATA_PLACE.CLOUD);
 
     progressFunc?.(10);
 
-    if (resultMigrate.migrated) {
-        cloudData = resultMigrate.data;
-    } else if (resultMigrate.error) {
-        throw log.error('migrate data', new CloudError(resultMigrate.error, {expected: true}));
+    if (resultMigrate.error) {
+        const isDataNewer = resultMigrate.error === 'updateAddonToLatestVersion';
+
+        throw log.error('migrate data', new CloudError(resultMigrate.error, {expected: isDataNewer}));
     }
 
+    // a gist edited by hand stops the sync; only a migrated gist may lack a setting (docs/DESIGN-CLOUD-UPLOAD.md §7)
+    {
+        const requiredKeys = resultMigrate.migrated
+            ? [...Constants.NON_OPTION_KEYS, 'defaultGroupProps']
+            : Constants.CLOUD_DATA_KEYS;
+        const missingKeys = getMissingDataKeys(cloudData, requiredKeys);
+
+        if (missingKeys.length) {
+            throw log.error('the cloud data lacks keys of its format:', missingKeys, new CloudError('githubInvalidGistContent'));
+        }
+    }
+
+    insertGroupStubs(cloudData.groups, stubByIndex);
+
+    // what the merge changed (docs/DESIGN-CLOUD-UPLOAD.md §7)
     const changes = {
-        groupsToRemove: new Map,
-        tabsToRemove: new Set,
-        local: false,
-        cloud: false,
+        local: {
+            settingKeys: new Set,
+            groupIds: new Set,
+            groupsToRemove: new Set,
+            tabsToRemove: new Set,
+        },
+        cloud: resultMigrate.migrated,
     };
 
     await mapContainers(localData, cloudData);
 
+    // the merge, subject by subject (docs/DESIGN-CLOUD-UPLOAD.md §7)
     await syncOptions(localData, cloudData, sourceOfTruth, changes);
+
+    // before the groups: it reads the groups of the gist as the gist holds them
+    syncDefaultGroup(localData, cloudData, sourceOfTruth, changes, resultMigrate.migrated);
 
     progressFunc?.(30);
 
@@ -423,7 +456,7 @@ async function syncData(localData, cloudData, sourceOfTruth, syncContext, progre
 
     await syncContainers(localData, cloudData);
 
-    cloudData = JSON.clone(cloudData);
+    cloudData = structuredClone(cloudData);
 
     progressFunc?.(100);
 
@@ -440,6 +473,28 @@ async function syncGroups(localData, cloudData, sourceOfTruth, syncContext, chan
 
     const localGroups = localData.groups;
     const cloudGroups = cloudData.groups;
+
+    // only a gist of an older format lacks a key of a group: the local data answers (docs/DESIGN-DATA.md §4)
+    {
+        const localGroupById = new Map(localGroups.map(group => [group.id, group]));
+
+        for (const cloudGroup of cloudGroups) {
+            if (isStub(cloudGroup)) {
+                continue;
+            }
+
+            // no such local group: the keys a new local group gets
+            const localGroup = localGroupById.get(cloudGroup.id)
+                ?? Groups.create(cloudGroup.id, cloudGroup.title, localData.defaultGroupProps);
+
+            for (const key of Object.keys(localGroup)) {
+                if (!Object.hasOwn(cloudGroup, key)) {
+                    cloudGroup[key] = structuredClone(localGroup[key]);
+                    changes.cloud = true;
+                }
+            }
+        }
+    }
 
     const resultLocalGroups = [];
     const resultCloudGroups = [];
@@ -506,7 +561,7 @@ async function syncGroups(localData, cloudData, sourceOfTruth, syncContext, chan
             }
 
             if (opener && opener !== own.get(localTab)) {
-                changes.local = true;
+                changes.local.groupIds.add(groupId);
             }
 
             openers.set(localTab, opener);
@@ -516,7 +571,7 @@ async function syncGroups(localData, cloudData, sourceOfTruth, syncContext, chan
     }
 
     function prepareCloudGroup(localGroup, cloudGroup = null) {
-        const resultCloudGroup = JSON.clone(localGroup);
+        const resultCloudGroup = structuredClone(localGroup);
 
         if (!localGroup.isArchive) {
             resultCloudGroup.subGroups = SubGroups.referencedSubGroups(localGroup);
@@ -594,11 +649,11 @@ async function syncGroups(localData, cloudData, sourceOfTruth, syncContext, chan
             const isLocalTabKept = localTab => upload.union || localTab.lastAccessed > syncContext.keepLocalTabsSince;
 
             if (!localGroup) {
-                changes.local = true;
+                changes.local.groupIds.add(cloudGroup.id);
 
                 log.log('create/clone new local group from cloud:', cloudGroup.id);
 
-                localGroup = JSON.clone(cloudGroup);
+                localGroup = structuredClone(cloudGroup);
 
                 if (!localGroup.isArchive) {
                     for (const localTab of localGroup.tabs) {
@@ -617,24 +672,46 @@ async function syncGroups(localData, cloudData, sourceOfTruth, syncContext, chan
             log.log('sync cloud group:', resultCloudGroup.id);
             log.log('group archive state local:', resultLocalGroup.isArchive, 'cloud:', resultCloudGroup.isArchive);
 
-            // leaves the local and cloud tab lists aligned by index - the openers rely on it
-            function syncTabs(prepareFoundLocalTabFunc, eachNotPreparedLocalTabFunc) {
+            // leaves the local and cloud tab lists aligned by index - the openers rely on it. A branch below says only how
+            // a tab the local group has not is created, and whether a local tab the cloud has not is kept
+            function syncTabs(createLocalTab, eachNotPreparedLocalTabFunc) {
                 const resultLocalTabs = [];
                 const resultCloudTabs = resultCloudGroup.tabs;
                 const matchedLocalTabs = matchTabs(resultCloudTabs, resultLocalGroup.tabs);
 
                 for (const [cloudIndex, cloudTab] of resultCloudTabs.entries()) {
                     const localTab = matchedLocalTabs[cloudIndex];
-                    const localIndex = resultLocalGroup.tabs.indexOf(localTab);
 
-                    resultLocalTabs.push(prepareFoundLocalTabFunc(localTab, cloudTab, localIndex, cloudIndex));
+                    if (!localTab) {
+                        resultLocalTabs.push(createLocalTab(cloudTab));
+                        continue;
+                    }
+
+                    // the cloud wins the keys of a matched tab: the sub-group (DESIGN-SUB-GROUPS.md §8) and the
+                    // stamp of an archived tab (DESIGN-CLOUD-UPLOAD.md §5)
+                    if ((localTab.subGroupId ?? null) !== (cloudTab.subGroupId ?? null)) {
+                        if (cloudTab.subGroupId) {
+                            localTab.subGroupId = cloudTab.subGroupId;
+                        } else {
+                            delete localTab.subGroupId;
+                        }
+
+                        changes.local.groupIds.add(resultLocalGroup.id);
+                    }
+
+                    if (cloudTab.lastAccessed && localTab.lastAccessed !== cloudTab.lastAccessed) {
+                        localTab.lastAccessed = cloudTab.lastAccessed;
+                        changes.local.groupIds.add(resultLocalGroup.id);
+                    }
+
+                    resultLocalTabs.push(localTab);
                 }
 
                 let offset = 0;
 
-                resultLocalGroup.tabs.forEach((localTab, localTabIndex) => {
+                for (const [localTabIndex, localTab] of resultLocalGroup.tabs.entries()) {
                     if (resultLocalTabs.includes(localTab)) {
-                        return;
+                        continue;
                     }
 
                     const addOffset = eachNotPreparedLocalTabFunc(localTab, localTabIndex + offset, resultLocalTabs, resultCloudTabs);
@@ -644,7 +721,17 @@ async function syncGroups(localData, cloudData, sourceOfTruth, syncContext, chan
                     } else if (addOffset === false) {
                         offset--;
                     }
-                });
+                }
+
+                // the whole list: until the kept tabs are back, the others look shifted
+                {
+                    const isSameTabs = resultLocalTabs.length === resultLocalGroup.tabs.length
+                        && resultLocalTabs.every((tab, index) => tab === resultLocalGroup.tabs[index]);
+
+                    if (!isSameTabs) {
+                        changes.local.groupIds.add(resultLocalGroup.id);
+                    }
+                }
 
                 const cloudOffsetsBefore = resultCloudTabs.map(tab => tab.openerOffset);
 
@@ -656,35 +743,15 @@ async function syncGroups(localData, cloudData, sourceOfTruth, syncContext, chan
                 }
             }
 
-            // the cloud wins the keys of a matched tab: the sub-group (DESIGN-SUB-GROUPS.md §8) and the
-            // stamp of an archived tab (DESIGN-CLOUD-UPLOAD.md §5)
-            function syncTabKeys(localTab, cloudTab) {
-                if ((localTab.subGroupId ?? null) !== (cloudTab.subGroupId ?? null)) {
-                    if (cloudTab.subGroupId) {
-                        localTab.subGroupId = cloudTab.subGroupId;
-                    } else {
-                        delete localTab.subGroupId;
-                    }
-
-                    changes.local = true;
-                }
-
-                if (cloudTab.lastAccessed && localTab.lastAccessed !== cloudTab.lastAccessed) {
-                    localTab.lastAccessed = cloudTab.lastAccessed;
-                    changes.local = true;
-                }
-            }
-
             if (resultCloudGroup.isArchive !== resultLocalGroup.isArchive) {
+                changes.local.groupIds.add(resultLocalGroup.id);
+
                 if (resultCloudGroup.isArchive) {
-                    resultLocalGroup.tabs.forEach(tabToRemove => changes.tabsToRemove.add(tabToRemove));
+                    resultLocalGroup.tabs.forEach(tabToRemove => changes.local.tabsToRemove.add(tabToRemove));
                 }
 
                 syncTabs(
-                    (localTab, cloudTab) => {
-                        localTab && syncTabKeys(localTab, cloudTab);
-                        return localTab ?? {...cloudTab};
-                    },
+                    cloudTab => ({...cloudTab}),
                     (localTab, localTabIndex, resultLocalTabs, resultCloudTabs) => {
                         if (isLocalTabKept(localTab)) {
                             resultLocalTabs.splice(localTabIndex, 0, localTab);
@@ -694,7 +761,6 @@ async function syncGroups(localData, cloudData, sourceOfTruth, syncContext, chan
                             return true;
                         }
 
-                        changes.local = true;
                         return false;
                     }
                 );
@@ -711,15 +777,7 @@ async function syncGroups(localData, cloudData, sourceOfTruth, syncContext, chan
             } else if (resultCloudGroup.isArchive && resultLocalGroup.isArchive) {
 
                 syncTabs(
-                    (localTab, cloudTab, localIndex, cloudIndex) => {
-                        if (localIndex !== cloudIndex) {
-                            changes.local = true;
-                        }
-
-                        localTab && syncTabKeys(localTab, cloudTab);
-
-                        return localTab ?? {...cloudTab};
-                    },
+                    cloudTab => ({...cloudTab}),
                     (localTab, localTabIndex, resultLocalTabs, resultCloudTabs) => {
                         if (isLocalTabKept(localTab)) {
                             resultLocalTabs.splice(localTabIndex, 0, localTab);
@@ -731,7 +789,6 @@ async function syncGroups(localData, cloudData, sourceOfTruth, syncContext, chan
                             return true;
                         }
 
-                        changes.local = true;
                         return false;
                     }
                 );
@@ -739,20 +796,7 @@ async function syncGroups(localData, cloudData, sourceOfTruth, syncContext, chan
             } else if (!resultCloudGroup.isArchive && !resultLocalGroup.isArchive) {
 
                 syncTabs(
-                    (localTab, cloudTab, localIndex, cloudIndex) => {
-                        if (!localTab) {
-                            localTab = {...cloudTab, new: true};
-                            changes.local = true;
-                        } else {
-                            if (localIndex !== cloudIndex) {
-                                changes.local = true;
-                            }
-
-                            syncTabKeys(localTab, cloudTab);
-                        }
-
-                        return localTab;
-                    },
+                    cloudTab => ({...cloudTab, new: true}),
                     (localTab, localTabIndex, resultLocalTabs, resultCloudTabs) => {
                         if (isLocalTabKept(localTab)) {
                             resultLocalTabs.splice(localTabIndex, 0, localTab);
@@ -764,8 +808,7 @@ async function syncGroups(localData, cloudData, sourceOfTruth, syncContext, chan
                             return true;
                         }
 
-                        changes.tabsToRemove.add(localTab);
-                        changes.local = true;
+                        changes.local.tabsToRemove.add(localTab);
                         return false;
                     }
                 );
@@ -806,13 +849,8 @@ async function syncGroups(localData, cloudData, sourceOfTruth, syncContext, chan
             } else {
                 log.log('remove local group:', localGroup.id);
 
-                changes.groupsToRemove.set(localGroup.id, localGroup);
-                changes.local = true;
+                changes.local.groupsToRemove.add(localGroup);
             }
-        }
-
-        if (!changes.local) {
-            changes.local = localGroups.some((group, index) => group.id !== resultLocalGroups[index]?.id);
         }
     }
 
@@ -830,7 +868,7 @@ async function syncGroups(localData, cloudData, sourceOfTruth, syncContext, chan
         const copies = hasCloudCopy ? [localGroup, cloudGroup] : [localGroup];
 
         if (SubGroups.reissueSubGroupIds(copies, localSubGroupIdsByGroupId)) {
-            changes.local = true;
+            changes.local.groupIds.add(localGroup.id);
             changes.cloud ||= hasCloudCopy;
         }
     }
@@ -844,6 +882,31 @@ function createStub(groupId) {
         id: groupId,
         uploadToCloud: false,
     };
+}
+
+function isStub(group) {
+    return group?.uploadToCloud === false && !group.tabs;
+}
+
+// runs before the migration has checked the data: `groups` may be no list
+export function extractGroupStubs(groups) {
+    if (!Array.isArray(groups)) {
+        return new Map;
+    }
+
+    const stubByIndex = new Map(groups.entries().filter(([, group]) => isStub(group)));
+
+    for (const index of Array.from(stubByIndex.keys()).reverse()) {
+        groups.splice(index, 1);
+    }
+
+    return stubByIndex;
+}
+
+function insertGroupStubs(groups, stubByIndex) {
+    for (const [index, stub] of stubByIndex) {
+        groups.splice(index, 0, stub);
+    }
 }
 
 // the rows (C1-C8 trust cloud, L1-L5 trust local) are docs/DESIGN-CLOUD-UPLOAD.md §2
@@ -875,7 +938,7 @@ function syncGroupUpload(localGroup, cloudGroup, sourceOfTruth, syncContext, pre
 
             // C2: turned off on another device
             localGroup.uploadToCloud = false;
-            changes.local = true;
+            changes.local.groupIds.add(localGroup.id);
             return settled(localGroup, cloudGroup);
         }
 
@@ -952,8 +1015,8 @@ function mergeSubGroups(localGroup, cloudGroup, changes) {
     }
 
     if (!isEqual(localGroup.subGroups, merged)) {
-        changes.local = true;
-        localGroup.subGroups = JSON.clone(merged);
+        changes.local.groupIds.add(localGroup.id);
+        localGroup.subGroups = structuredClone(merged);
     }
 }
 
@@ -998,15 +1061,16 @@ function assignGroupKeys(localGroup, cloudGroup, sourceOfTruth, changes) {
 
             log.log('cloud group key changed:', key);
         } else if (sourceOfTruth === TRUST_CLOUD) {
-            changes.local = true;
-
             if (isDefaultGroup) {
+                changes.local.settingKeys.add('defaultGroupProps');
+
                 if (cloudValue === undefined) {
                     delete localGroup[key];
                 } else {
                     localGroup[key] = cloudValue;
                 }
             } else {
+                changes.local.groupIds.add(localGroup.id);
                 localGroup[key] = cloudValue;
             }
 
@@ -1018,47 +1082,22 @@ function assignGroupKeys(localGroup, cloudGroup, sourceOfTruth, changes) {
 async function syncOptions(localData, cloudData, sourceOfTruth, changes) {
     using log = logger.start('syncOptions');
 
-    const EXCLUDE_OPTION_KEY_STARTS_WITH = [
-        'defaultGroupProps',
-        'autoBackup',
-        'sync',
-    ];
+    // the settings the merge compares by their values: no local-only setting, and not the default group, which is
+    // merged as a group (docs/DESIGN-CLOUD-UPLOAD.md §7)
+    const CLOUD_OPTION_KEYS = Constants.ALL_OPTION_KEYS.filter(key => {
+        return key !== 'defaultGroupProps' && !Constants.LOCAL_ONLY_OPTION_KEYS.includes(key);
+    });
 
-    for (const key of Constants.ALL_OPTION_KEYS) {
-        if (EXCLUDE_OPTION_KEY_STARTS_WITH.some(exKey => key.startsWith(exKey))) {
+    for (const key of CLOUD_OPTION_KEYS) {
+        // only a gist of an older format lacks a setting: the local data answers (docs/DESIGN-DATA.md §4)
+        if (!Object.hasOwn(cloudData, key)) {
+            cloudData[key] = structuredClone(localData[key]);
+            changes.cloud = true;
             continue;
         }
 
         const jsonLocalValue = JSON.stringify(localData[key]);
         const jsonCloudValue = JSON.stringify(cloudData[key]);
-
-        if (jsonLocalValue === undefined || jsonCloudValue === undefined) {
-            if (jsonLocalValue === undefined) {
-                log.warn(`local options key "${key}" is undefined. creating it.`);
-
-                if (sourceOfTruth === TRUST_LOCAL || jsonCloudValue === undefined) {
-                    localData[key] = JSON.clone(Constants.DEFAULT_OPTIONS[key]);
-                } else {
-                    localData[key] = JSON.parse(jsonCloudValue);
-                }
-
-                changes.local = true;
-            }
-
-            if (jsonCloudValue === undefined) {
-                log.warn(`cloud options key "${key}" is undefined. creating it.`);
-
-                if (sourceOfTruth === TRUST_CLOUD || jsonLocalValue === undefined) {
-                    cloudData[key] = JSON.clone(Constants.DEFAULT_OPTIONS[key]);
-                } else {
-                    cloudData[key] = JSON.parse(jsonLocalValue);
-                }
-
-                changes.cloud = true;
-            }
-
-            continue;
-        }
 
         if (jsonLocalValue !== jsonCloudValue) {
             if (sourceOfTruth === TRUST_LOCAL) {
@@ -1067,10 +1106,23 @@ async function syncOptions(localData, cloudData, sourceOfTruth, changes) {
                 log.log('cloud has changed options key:', key);
             } else if (sourceOfTruth === TRUST_CLOUD) {
                 localData[key] = JSON.parse(jsonCloudValue);
-                changes.local = true;
+                changes.local.settingKeys.add(key);
                 log.log('local has changed options key:', key);
             }
         }
+    }
+}
+
+function syncDefaultGroup(localData, cloudData, sourceOfTruth, changes, isCloudMigrated) {
+    // a gist of an older format: the keys its format did not know stay as the local data has them (docs/DESIGN-DATA.md §6)
+    if (isCloudMigrated) {
+        const cloudGroups = cloudData.groups.filter(group => !isStub(group));
+
+        cloudData.defaultGroupProps = {
+            ...Groups.getMissingDefaultGroupProps(cloudGroups, localData.defaultGroupProps),
+            ...cloudData.defaultGroupProps,
+        };
+        changes.cloud = true;
     }
 
     assignGroupKeys(localData.defaultGroupProps, cloudData.defaultGroupProps, sourceOfTruth, changes);
@@ -1199,6 +1251,11 @@ function isEqual(value1, value2) {
     return JSON.stringify(value1) === JSON.stringify(value2);
 }
 
+// a string, not an array: the merge replaces the array of the groups
+function groupIdsInRow(groups) {
+    return groups.map(group => group.id).join(',');
+}
+
 function isFavIconAllowed(favIconUrl) {
     return favIconUrl?.startsWith('data:');
 }
@@ -1225,7 +1282,7 @@ function isTemporaryError(syncResult) {
 }
 
 export function onSyncUiRequestListener() {
-    return CloudBroadcast.on('sync-ui-request', () => send('sync-ui-response'));
+    return CloudBroadcast.on('request.sync.ui', () => send('response.sync.ui'));
 }
 
 export async function shouldShowSyncErrorNotification(syncResult, trigger) {
@@ -1240,10 +1297,10 @@ export async function shouldShowSyncErrorNotification(syncResult, trigger) {
     if (trigger === TRIGGER_MANUAL) {
         const {promise, resolve} = Promise.withResolvers();
 
-        const off = CloudBroadcast.on('sync-ui-response', () => resolve(false));
+        const off = CloudBroadcast.on('response.sync.ui', () => resolve(false));
         setTimeout(() => resolve(true), 1000);
 
-        send('sync-ui-request');
+        send('request.sync.ui');
 
         const result = await promise;
 

@@ -12,11 +12,12 @@ import * as SyncStorage from '/js/sync/sync-storage.js';
 import * as Cloud from '/js/sync/cloud/cloud.js';
 import GithubGist from '/js/sync/cloud/githubgist.js';
 
+import optionsMixin from '/js/mixins/options.mixin.js';
 import syncCloudMixin from '/js/mixins/sync-cloud.mixin.js';
 
 export default {
     name: 'github-gist',
-    mixins: [syncCloudMixin],
+    mixins: [optionsMixin, syncCloudMixin],
     data() {
         this.TRUST_LOCAL = Cloud.TRUST_LOCAL;
         this.TRUST_CLOUD = Cloud.TRUST_CLOUD;
@@ -24,12 +25,9 @@ export default {
         this.browserName = `${Constants.BROWSER_FULL_NAME} v${Constants.BROWSER.version}`;
         this.helpLink = Constants.PAGES.HELP.HOWTO_GITHUB_GIST;
 
-        this.localDefaultOptions = {
-            ...Constants.DEFAULT_SYNC_OPTIONS,
-            syncOptionsLocation: Constants.DEFAULT_OPTIONS.syncOptionsLocation,
-        };
-
         return {
+            optionsWatchKeys: ['syncOptionsLocation'],
+
             confirmRestoreBackupItem: null,
 
             sync: {
@@ -53,7 +51,7 @@ export default {
                 disabled: false,
                 loadingOptions: false,
                 value: Constants.SYNC_STORAGE_LOCAL,
-                options: {...this.localDefaultOptions},
+                options: {...Constants.DEFAULT_SYNC_OPTIONS},
                 optionsBackup: {},
                 load: this.loadLocalOptions,
                 save: this.saveLocalOptions,
@@ -75,7 +73,7 @@ export default {
             return [this.sync, this.local];
         },
         area() {
-            return this.areas.find(area => area.value === this.local.options.syncOptionsLocation);
+            return this.areas.find(area => area.value === this.options.syncOptionsLocation);
         },
         isLoadingSyncButton() {
             return this.syncCloudInProgress;
@@ -97,14 +95,9 @@ export default {
     },
     created() {
         this.sync.load();
+        this.local.load();
 
-        this.local.load().then(() => {
-            this.$watch('local.options.syncOptionsLocation', syncOptionsLocation => {
-                Storage.set({syncOptionsLocation});
-            });
-        });
-
-        this.$on('sync-finish', () => this.area.load(false));
+        this.$on('finish.sync', () => this.area.load(false));
     },
     methods: {
         lang: Lang,
@@ -130,7 +123,7 @@ export default {
 
         // LOCAL
         async loadLocalOptions() {
-            Object.assign(this.local.options, await Storage.get(this.localDefaultOptions));
+            Object.assign(this.local.options, await Storage.get(Constants.DEFAULT_SYNC_OPTIONS));
             this.local.optionsBackup = {...this.local.options};
             await this.loadGistInfo(this.local);
         },
@@ -264,7 +257,7 @@ export default {
                 <div class="field">
                     <div class="control has-icons-left">
                         <div class="select">
-                            <select v-model="local.options.syncOptionsLocation">
+                            <select v-model="options.syncOptionsLocation">
                                 <option v-for="area in areas" :key="area.value" :value="area.value" v-text="lang(area.title)"></option>
                             </select>
                         </div>

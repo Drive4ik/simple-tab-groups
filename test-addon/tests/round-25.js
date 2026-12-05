@@ -9,7 +9,7 @@ removed, and whether the two listeners the API offers, storage.onChanged (with a
 storage.local.onChanged, report the same. In the event log every action is its own line and the
 events under it are the ones it caused; no line under an action means no event. "absent" means the
 property is not on the change object at all, a property present with the value undefined prints
-as "undefined undefined". The facts behind Storage.isChangedKey in storage-utils.js. One test per value
+as "undefined undefined". The facts behind the events of the keys in storage.js. One test per value
 type: boolean (R25.01), string (R25.02), number (R25.03), array (R25.04), object (R25.05).
 Then the same event seen from a page of the add-on (storage-page.html in a window of its own; its
 events stand in the log as "page storage.onChanged", stamped with the clock of the page): a write by

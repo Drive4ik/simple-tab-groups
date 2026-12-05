@@ -30,8 +30,8 @@ const SESSIONS_API = new Map([
 
 const sessionQueue = new Queue('Cache', {trace: false});
 
-// the thumbnails option: tabs.js sets it from storage, restoreBackup from the backup being
-// restored. While off, thumbnails are neither read, written, removed nor handed out - the ones
+// the thumbnails option: tabs.js sets it from the settings, restoreBackup from what it is about
+// to write. While off, thumbnails are neither read, written, removed nor handed out - the ones
 // already in the records wait for the option to come back; removeTabSession clears them regardless
 let useThumbnails = false;
 

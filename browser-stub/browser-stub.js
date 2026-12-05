@@ -30,7 +30,8 @@ test('a page knows where it lives', async t => {
 launch(t, options) gives a profile: one browser with one state. t is the context of the test (node:test): at its end the
 profile closes its contexts and fails the test with the errors nobody handled. The options are the keys of LAUNCH_RULES.
 
-profile.addon                the add-on under test: the folder addonRoot of the query, with its manifest.json
+profile.addon                the add-on under test: the folder addonRoot of the query, with its manifest.json and the
+                             keys of `manifest` of the launch laid over that file
 profile.addon.background()   opens the background, one at a time
 profile.addon.open(path, {tabId})  opens a page of the add-on: '/options/options.html', '/popup/popup.html#sidebar'. The
                              popup and the sidebar open in the normal window in focus; any other page lives in a tab: the
@@ -413,7 +414,8 @@ const contextOfUrl = url => CONTEXTS.get(MARK_REGEXP.exec(url)?.[1]);
 
 registerHooks({
     // an import that starts with "/" is read from the root of the add-on, a relative one from its module; the mark goes from
-    // the importing module to the imported one
+    // the importing module to the imported one. An import with attributes, a JSON module, is not modeled: load gives
+    // every file as a script
     resolve(specifier, hookContext, nextResolve) {
         if (specifier.startsWith(CONTEXT_MODULE)) {
             return {url: specifier, format: 'module', shortCircuit: true};
@@ -427,6 +429,12 @@ registerHooks({
         }
 
         assertOpen(context, `import of "${specifier}"`);
+
+        const moduleType = hookContext.importAttributes?.type;
+
+        if (moduleType !== undefined) {
+            throw new NotModeledError(context.addon.profile, 'import', `"${specifier}" with {type: '${moduleType}'}, a module that is no script`);
+        }
 
         const {root} = context.addon;
         let url;
@@ -745,9 +753,10 @@ function toPageResponse(context, response) {
     return new Response(body, response);
 }
 
-// a file of the add-on is read from the disk; any other address is answered by its handler of profile.network, which gets
-// the Request and gives the Response, and the clock stands while it answers. An address without a handler, and what the
-// browser answers for a file that is not there, is not modeled: a test never goes to the network
+// a file of the add-on is read from the disk, and manifest.json of a launch that changed the manifest is that manifest; any
+// other address is answered by its handler of profile.network, which gets the Request and gives the Response, and the
+// clock stands while it answers. An address without a handler, and what the browser answers for a file that is not
+// there, is not modeled: a test never goes to the network
 function createFetch(context) {
     const {addon} = context;
     const {clock} = addon.profile;
@@ -775,6 +784,12 @@ function createFetch(context) {
 
         if (!file) {
             throw new NotModeledError(addon.profile, 'fetch', `${url.pathname} is not a file of the add-on`);
+        }
+
+        // the manifest the launch changed is the one the add-on has: a page reads it, not the file of the disk. Its bytes, as
+        // a file comes: a text would come with a Content-Type of its own
+        if (addon.changedManifestFile && url.pathname === '/manifest.json') {
+            return toPageResponse(context, new Response(new TextEncoder().encode(JSON.stringify(addon.changedManifestFile, null, 4))));
         }
 
         return toPageResponse(context, new Response(readFileSync(file)));
@@ -1329,8 +1344,20 @@ function assertOpen(context, action) {
     }
 }
 
-// the manifest.json of the add-on as the file has it
-const readManifestFile = root => JSON.parse(readFileSync(new URL('manifest.json', root), 'utf8'));
+// the manifest.json of the add-on: the file, with the keys the launch gives laid over it, each in place of the whole key of
+// the file. A key given as null leaves the manifest, as the schema reads the null of an optional key (the Firefox sources:
+// Schemas.sys.mjs, ObjectType.checkProperty)
+function readManifestFile(root, changes) {
+    const file = {...JSON.parse(readFileSync(new URL('manifest.json', root), 'utf8')), ...structuredClone(changes)};
+
+    for (const [key, value] of Object.entries(changes)) {
+        if (value === null) {
+            delete file[key];
+        }
+    }
+
+    return file;
+}
 
 // the manifest as the browser keeps it and runtime.getManifest() gives it (docs/BEHAVIOR-API.md §5): the file normalized by
 // the schema - every key of it, the addresses resolved against the root, the fragment kept, the strings of localize
@@ -1388,16 +1415,17 @@ function parseManifest(addon, file) {
 // the uuid of the next extension of the profile: the same at every run
 const createUuid = profile => `00000000-0000-4000-8000-${String(++profile.lastUuidNumber).padStart(12, '0')}`;
 
-function createAddon(profile, root, {permissions, localStorage, storage, installed, temporary}) {
+function createAddon(profile, root, {permissions, localStorage, storage, installed, temporary, manifest}) {
     const uuid = createUuid(profile);
     const origin = `moz-extension://${uuid}`;
-    const file = readManifestFile(root);
+    const file = readManifestFile(root, manifest);
     const addon = {
         profile,
         root,
         uuid,
         origin,
         manifest: null, // the manifest as the browser keeps it, parseManifest: it translates with the locales of the add-on
+        changedManifestFile: Object.keys(manifest).length ? file : null, // manifest.json as a page reads it, when the launch changed it; null - the file of the disk
         // the id the browser makes up for a manifest without one is not modeled
         id: file.browser_specific_settings?.gecko?.id ?? notModeledByTool('the manifest of the add-on: no browser_specific_settings.gecko.id', 'launch'),
         permissions: new Set(permissions), // the optional ones that are granted
@@ -2962,13 +2990,22 @@ function sendStorageChanges(call, area, changes) {
     call.after(`storage.${area}.onChanged`, changes);
 }
 
+// what a default of undefined gives for a key that is not there: no key in storage.local, the key with undefined in
+// storage.session, the key with null in storage.sync (docs/BEHAVIOR-STORAGE.md §10)
+const storageUndefinedDefaults = {
+    local: () => [],
+    session: key => [[key, undefined]],
+    sync: key => [[key, null]],
+};
+
 for (const area of ['local', 'sync', 'session']) {
     const isSync = area === 'sync';
     const itemsOf = call => call.caller.addon.storage[area];
 
     defineEvent(`storage.${area}.onChanged`, {});
 
-    // (MDN)
+    // a string and a list give only the keys that are there, an object puts its default in place of a key that is not,
+    // no argument gives the whole area (§9)
     defineMethod(`storage.${area}.get`, {
         run(call, keys) {
             const items = itemsOf(call);
@@ -2981,7 +3018,13 @@ for (const area of ['local', 'sync', 'session']) {
                 return Object.fromEntries([keys].flat().filter(key => items.has(key)).map(key => [key, items.get(key)]));
             }
 
-            return Object.fromEntries(Object.entries(keys).map(([key, byDefault]) => [key, items.has(key) ? items.get(key) : byDefault]));
+            return Object.fromEntries(Object.entries(keys).flatMap(([key, byDefault]) => {
+                if (items.has(key)) {
+                    return [[key, items.get(key)]];
+                }
+
+                return byDefault === undefined ? storageUndefinedDefaults[area](key) : [[key, byDefault]];
+            }));
         },
     });
 
@@ -8274,6 +8317,8 @@ const LAUNCH_RULES = {
     installed: {default: null, isValid: isInstalledOption},
     // the add-on is loaded as a temporary one
     temporary: {default: false, isValid: isBoolean},
+    // the keys of manifest.json that are not those of the file of the add-on, readManifestFile
+    manifest: {default: Object.freeze({}), isValid: isPlainObject},
     // the other extensions of the profile: {id, name, enabled: true, ...what management tells of it}
     extensions: {default: Object.freeze([]), isValid: extensions => Array.isArray(extensions) && extensions.every(FORMS.extensionInfo[0])},
     // the containers of the profile: {name, icon, color} of each

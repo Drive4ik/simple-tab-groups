@@ -91,16 +91,23 @@ function onAdded({group, windowId}) {
     sendMappedGroup('group-added', group, {windowId});
 }
 
-function hasExternalGroupUpdateKeys(group) {
-    return Object.keys(group).some(key => EXTERNAL_GROUP_UPDATE_KEYS.has(key));
+function hasExternalGroupUpdateKeys(changeInfo) {
+    return Object.keys(changeInfo).some(key => EXTERNAL_GROUP_UPDATE_KEYS.has(key));
 }
 
-function onUpdated({group, fullGroup}) {
-    if (!hasExternalGroupUpdateKeys(group)) {
+// the event carries the id only: the group is read anew, and one that is gone by then is skipped (docs/DESIGN-MESSAGES.md §6)
+async function onUpdated({groupId, changeInfo}) {
+    if (!hasExternalGroupUpdateKeys(changeInfo)) {
         return;
     }
 
-    sendMappedGroup('group-updated', fullGroup);
+    const {group} = await Groups.load(groupId);
+
+    if (!group) {
+        return;
+    }
+
+    sendMappedGroup('group-updated', group);
 }
 
 function onRemoved({groupId, windowId}) {

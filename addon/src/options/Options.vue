@@ -1,6 +1,4 @@
 <script>
-import Vue from 'vue';
-
 import popup from '../components/popup.vue';
 import editGroup from '../components/edit-group.vue';
 import manageAddonBackup from './manage-addon-backup.vue';
@@ -8,17 +6,18 @@ import githubGist from './github-gist.vue';
 // import contextMenu from '../components/context-menu.vue';
 import backupLocationDownloads from './backup-location-downloads.vue';
 import backupLocationHost from './backup-location-host.vue';
+import clearAddon from './clear-addon.vue';
 
 import '/js/prefixed-storage.js';
 import * as Constants from '/js/constants.js';
-import Logger from '/js/logger.js';
 import Notification from '/js/notification.js';
-import Lang from '/js/lang.js?translate-page';
+import Lang from '/js/lang.js';
 import * as Utils from '/js/utils.js';
 import * as Extensions from '/js/extensions.js';
 // import * as Containers from '/js/containers.js';
 import * as Bookmarks from '/js/bookmarks.js';
 import * as Storage from '/js/storage.js';
+import * as Settings from '/js/settings.js';
 import * as Cloud from '/js/sync/cloud/cloud.js';
 import * as File from '/js/file.js';
 import * as Host from '/js/host.js';
@@ -29,14 +28,10 @@ import {isValidHotkeyValue, eventToHotkeyValue} from '/js/hotkeys.js';
 import JSON from '/js/json.js';
 import Migration from '/js/migration.js';
 
-import globalMixin from '/js/mixins/global.mixin.js';
 import defaultGroupMixin from '/js/mixins/default-group.mixin.js';
 import optionsMixin from '/js/mixins/options.mixin.js';
 
-window.logger = new Logger(Constants.PAGES.current);
-
-Vue.config.errorHandler = (error, vm, info) => window.logger.handleError(error, info);
-Vue.mixin(globalMixin);
+const mainStorage = localStorage.create(Constants.MODULES.BACKGROUND);
 
 const SECTION_GENERAL = 'general';
 const SECTION_HOTKEYS = 'hotkeys';
@@ -56,6 +51,17 @@ const HASH = {
         return this.parts[1];
     },
 };
+
+// what a draft of the hotkeys is saved as: without the repeats, null while a row is unfinished (docs/DESIGN-SETTINGS.md §7)
+function toSavedHotkeys(hotkeys) {
+    const isFinished = hotkeys.every(hotkey => hotkey.action && isValidHotkeyValue(hotkey.value));
+
+    if (!isFinished) {
+        return null;
+    }
+
+    return hotkeys.filter((hotkey, index, self) => self.findIndex(h => h.value === hotkey.value) === index);
+}
 
 export default {
     name: Constants.MODULES.OPTIONS,
@@ -180,6 +186,8 @@ export default {
 
             groups: [],
 
+            hotkeysDraft: [], // what the hotkey editor shows: with the unfinished rows and the repeats
+
             manageAddonSettings: null,
             manageAddonSettingsTitle: '',
             manageAddonSettingsDisableEmptyGroups: false,
@@ -201,8 +209,6 @@ export default {
             browserSettingsNotControllable: {},
 
             showLoadingMessage: false,
-
-            showClearAddonConfirmPopup: false,
         };
     },
     components: {
@@ -213,14 +219,13 @@ export default {
         // 'context-menu': contextMenu,
         'backup-location-downloads': backupLocationDownloads,
         'backup-location-host': backupLocationHost,
+        'clear-addon': clearAddon,
     },
     created() {
         window.$vm = this;
 
         this.groupsOffListeners = new Set;
         this.groupsOffListeners.add(Groups.on(['added', 'removed', 'updated', 'updated.all'], () => this.loadGroups()));
-
-        this.$on('options-reloaded', () => this.addCustomWatchers());
 
         this.loadPermissions();
         Permissions.onAdded.add(() => this.loadPermissions());
@@ -231,13 +236,6 @@ export default {
         this.initLastUpdateBackups();
         window.addEventListener('focus', () => this.initLastUpdateBackups(), false);
         window.addEventListener('hashchange', () => this.hashChanged());
-
-        Cloud.on('sync-end', ({changes}) => {
-            if (changes.local) {
-                this.optionsReload();
-                this.loadGroups();
-            }
-        });
     },
     beforeDestroy() {
         this.groupsOffListeners.forEach(off => off());
@@ -249,6 +247,25 @@ export default {
     watch: {
         section(section) {
             self.location.hash = section;
+        },
+        // the saved list is another one: the draft gives way, unless it is saved as that very list
+        'options.hotkeys': {
+            handler(hotkeys) {
+                if (JSON.stringify(toSavedHotkeys(this.hotkeysDraft)) !== JSON.stringify(hotkeys)) {
+                    this.hotkeysDraft = Settings.copy('hotkeys');
+                }
+            },
+            immediate: true,
+        },
+        hotkeysDraft: {
+            handler(hotkeysDraft) {
+                const hotkeys = toSavedHotkeys(hotkeysDraft);
+
+                if (hotkeys && JSON.stringify(hotkeys) !== JSON.stringify(this.options.hotkeys)) {
+                    this.optionsSave('hotkeys', hotkeys);
+                }
+            },
+            deep: true,
         },
     },
     computed: {
@@ -278,19 +295,7 @@ export default {
 
             this.optionsWatch('syncIntervalValue', value => Utils.clamp(value, 1, 50));
 
-            this.optionsWatch('temporaryContainerTitle', value => value || undefined);
-
-            this.optionsWatch('hotkeys', hotkeys => {
-                const isValid = hotkeys.every(hotkey => hotkey.action && isValidHotkeyValue(hotkey.value));
-
-                if (!isValid) {
-                    return;
-                }
-
-                return hotkeys.filter((hotkey, index, self) => {
-                    return self.findIndex(h => h.value === hotkey.value) === index;
-                });
-            }, {deep: true});
+            this.optionsWatch('temporaryContainerTitle', value => value || Constants.DEFAULT_OPTIONS.temporaryContainerTitle);
         },
 
         async loadGroups() {
@@ -303,7 +308,6 @@ export default {
         getDonateItemHelp: item => Lang('donateItemHelp' + Utils.capitalize(Utils.toCamelCase(item))),
 
         initLastUpdateBackups() {
-            const mainStorage = localStorage.create(Constants.MODULES.BACKGROUND);
             if (mainStorage.autoBackupLastTimeStamp) {
                 this.lastAutoBackup = Utils.dateInfo(mainStorage.autoBackupLastTimeStamp);
             } else {
@@ -340,7 +344,7 @@ export default {
             }
 
             // hasEqualHotkeys
-            return this.options.hotkeys.filter(h => h.value && h.value === hotkey.value).length > 1;
+            return this.hotkeysDraft.filter(h => h.value && h.value === hotkey.value).length > 1;
         },
 
         saveHotkeyKeyCodeAndStopEvent(hotkey, event) {
@@ -379,39 +383,30 @@ export default {
             });
         },
 
-        async importAddonSettings() {
-            let file = null;
+        async openBackupToRestore(data, fileName) {
+            // a downloaded gist: its stubs leave before the migration (docs/DESIGN-DATA.md §6)
+            Cloud.extractGroupStubs(data?.groups);
 
+            const resultMigrate = await Migration(data, Constants.DATA_PLACE.FILE);
+
+            if (resultMigrate.error) {
+                throw resultMigrate.error;
+            }
+
+            const title = this.lang('importAddonSettingsTitle') + ': ' + fileName;
+            this.setManageAddonSettings(resultMigrate.data, title, false, true);
+        },
+
+        async importAddonSettings() {
             try {
-                file = await File.loadJson();
+                const file = await File.loadJson();
+
+                if (file) {
+                    await this.openBackupToRestore(file.data, file.name);
+                }
             } catch (e) {
                 Notification(e);
-                return;
             }
-
-            if (!file) {
-                return;
-            }
-
-            if (
-                !file.data?.version ||
-                !Array.isArray(file.data?.groups)
-            ) {
-                Notification('This is wrong backup!');
-                return;
-            }
-
-            const resultMigrate = await Migration(file.data);
-
-            if (resultMigrate.migrated) {
-                file.data = resultMigrate.data;
-            } else if (resultMigrate.error) {
-                Notification(resultMigrate.error);
-                return;
-            }
-
-            const title = this.lang('importAddonSettingsTitle') + ': ' + file.name;
-            this.setManageAddonSettings(file.data, title, false, true);
         },
 
         async importSettingsOldTabGroupsAddonButton() {
@@ -623,34 +618,15 @@ export default {
             try {
                 this.loadingRestoreLastHostBackup = true;
 
-                let data;
                 const response = await Host.getLastBackup(progress => this.restoreLastBackupProgress = progress);
 
-                const resultMigrate = await Migration(response.data);
-
-                if (resultMigrate.migrated) {
-                    data = resultMigrate.data;
-                } else if (resultMigrate.error) {
-                    Notification(resultMigrate.error);
-                    return;
-                } else {
-                    data = response.data;
-                }
-
-                const title = this.lang('importAddonSettingsTitle') + ': ' + response.relativeFilePath;
-                this.setManageAddonSettings(data, title, false, true);
+                await this.openBackupToRestore(response.data, response.relativeFilePath);
             } catch (e) {
                 Notification(e);
             } finally {
                 this.loadingRestoreLastHostBackup = false;
                 this.restoreLastBackupProgress = 0;
             }
-        },
-
-        runClearAddonConfirm() {
-            this.showClearAddonConfirmPopup = false;
-            this.showLoadingMessage = true;
-            this.sendMessageModule('BG.clearAddon');
         },
 
         createHotkey() {
@@ -705,8 +681,6 @@ export default {
             this.permissions.browserSettings = await BrowserSettings.hasPermission();
 
             if (this.permissions.browserSettings) {
-                await this.optionsLoadPromise;
-
                 // update/set options.browserSettings only if it doesn't exist
                 if (!Object.keys(this.options.browserSettings).length) {
                     const rawSettings = await BrowserSettings.get();
@@ -1081,7 +1055,7 @@ export default {
             },
         })"></div>
         <div class="block hotkeys">
-            <div class="field is-grouped" v-for="(hotkey, hotkeyIndex) in options.hotkeys" :key="hotkeyIndex">
+            <div class="field is-grouped" v-for="(hotkey, hotkeyIndex) in hotkeysDraft" :key="hotkeyIndex">
                 <div class="control">
                     <input
                         type="text"
@@ -1120,7 +1094,7 @@ export default {
                     </span>
                 </div>
                 <div class="control">
-                    <button class="button" @click="options.hotkeys.splice(hotkeyIndex, 1)" :title="lang('deleteHotKeyButton')">
+                    <button class="button" @click="hotkeysDraft.splice(hotkeyIndex, 1)" :title="lang('deleteHotKeyButton')">
                         <span class="icon">
                             <figure class="image is-16x16">
                                 <img src="/icons/delete.svg" />
@@ -1132,7 +1106,7 @@ export default {
         </div>
         <div class="block">
             <div class="control">
-                <button @click="options.hotkeys.push(createHotkey())" class="button">
+                <button @click="hotkeysDraft.push(createHotkey())" class="button">
                     <span class="icon">
                         <figure class="image is-16x16">
                             <img src="/icons/new.svg" />
@@ -1402,20 +1376,7 @@ export default {
 
         <hr>
 
-        <label class="label" v-text="lang('deleteAllAddonDataAndSettings')"></label>
-        <div class="field has-text-weight-bold has-text-danger white-space-pre-line" v-html="lang('eraseAddonSettingsWarningTitle')"></div>
-        <div class="field is-grouped is-align-items-center">
-            <div class="control">
-                <button @click="showClearAddonConfirmPopup = true" class="button is-danger">
-                    <span class="icon">
-                        <figure class="image is-16x16">
-                            <img src="/icons/close.svg" data-theme="light" />
-                        </figure>
-                    </span>
-                    <span v-text="lang('clear')"></span>
-                </button>
-            </div>
-        </div>
+        <clear-addon></clear-addon>
     </div>
 
     <div v-show="section === SECTION_ABOUT">
@@ -1625,24 +1586,6 @@ export default {
             }]
         ">
         <span v-text="lang('loading')"></span>
-    </popup>
-
-    <popup v-if="showClearAddonConfirmPopup"
-        :title="lang('deleteAllAddonDataAndSettings')"
-        @clear="runClearAddonConfirm"
-        @close-popup="showClearAddonConfirmPopup = false"
-        :buttons="
-            [{
-                event: 'clear',
-                lang: 'ok',
-                classList: 'is-danger',
-            }, {
-                event: 'close-popup',
-                lang: 'cancel',
-                focused: true,
-            }]
-        ">
-        <span v-text="lang('warningAllDataWillRemove')"></span>
     </popup>
 
     <popup

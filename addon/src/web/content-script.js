@@ -14,17 +14,25 @@ loadHotkeys();
 // Set up key event listeners for both main frame and iframes
 setKeyListeners();
 
-async function loadHotkeys(errorCounter = 0) {
+// no hotkeys in the storage until the add-on has prepared its data (docs/DESIGN-DATA.md §1)
+async function loadHotkeys(attempt = 1) {
+    let error = null;
+
     try {
-        hotkeys.length = 0;
-        const result = await browser.storage.local.get({hotkeys});
-        hotkeys.push(...result.hotkeys);
-    } catch (e) {
-        if (++errorCounter < 100) {
-            setTimeout(loadHotkeys, 200, errorCounter);
-        } else {
-            console.error('[STG] Can\'t load hotkeys from storage', e);
+        const result = await browser.storage.local.get('hotkeys');
+
+        if (Object.hasOwn(result, 'hotkeys')) {
+            hotkeys.splice(0, Infinity, ...result.hotkeys);
+            return;
         }
+    } catch (e) {
+        error = e;
+    }
+
+    if (attempt < 100) {
+        setTimeout(loadHotkeys, 200, attempt + 1);
+    } else {
+        console.error('[STG] Can\'t load hotkeys from storage', error ?? 'the storage has no hotkeys');
     }
 }
 

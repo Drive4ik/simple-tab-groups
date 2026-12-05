@@ -88,7 +88,10 @@ observers (the mirror of live groups, the notifications to the popup) put their 
 
 ## 5. Stuck turns
 
-The watch is shared (`js/queue-core.js`): a turn that stayed in one state longer than its
+The watch is shared (`js/queue-core.js`), and it is one for a context however many instances of
+the module the context has loaded: its list lives in the state `shared-state.js` keeps for all
+the instances of a module (`DESIGN-MODULES.md` §2), and so do the names of the queues, which is
+why a second queue of one name throws. A turn that stayed in one state longer than its
 `stuckAfter` (30 seconds unless the queue sets its own in the constructor or the caller in `wait`;
 the folder dialog and the update of the host get 10 minutes), and an operation longer than 5
 minutes, go into the log as `stuck` with the call stack —

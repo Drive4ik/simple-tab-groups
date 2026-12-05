@@ -1,17 +1,12 @@
 
-import * as Constants from '/js/constants.js';
-import * as Storage from '/js/storage.js';
-import Logger from '/js/logger.js';
-
-const MODULE_NAME = 'options.mixin';
-const logger = new Logger(MODULE_NAME, {prefixes: [Constants.PAGES.current]});
+import * as Settings from '/js/settings.js';
 
 let colorSchemeMediaListenerAdded = false;
 
 export default {
     data() {
         return {
-            options: {},
+            options: Settings.copy(),
         };
     },
     created() {
@@ -21,67 +16,56 @@ export default {
                 .addEventListener('change', () => this.optionsUpdateColorScheme());
         }
 
-        this.$root.$on('options-updated', ({keys = []} = {}) => {
-            if (this.$options.name === Constants.MODULES.OPTIONS && keys.join() === 'hotkeys') {
-                logger.info('🛑 prevent update hotkeys into options page');
-                return;
+        this.optionsOff = Settings.on('changed:keys', ({keys}) => {
+            for (const key of keys) {
+                this.options[key] = Settings.copy(key);
             }
-
-            logger.info('options-updated event, keys:', keys);
-            this.optionsReload(keys);
         });
 
-        this.optionsLoadPromise = this.optionsReload();
+        for (const key of this.optionsWatchKeys ?? []) {
+            this.optionsWatch(key, value => value);
+        }
+
+        this.addCustomWatchers?.();
     },
     watch: {
-        'options.colorScheme': 'optionsUpdateColorScheme',
+        'options.colorScheme': {
+            handler: 'optionsUpdateColorScheme',
+            immediate: true,
+        },
     },
     beforeDestroy() {
-        // remove any local listeners
-        this.optionsUnwatchers.forEach(unwatch => unwatch());
+        this.optionsOff();
     },
     methods: {
-        async optionsReload(updateKeys = Constants.ALL_OPTION_KEYS) {
-            this.optionsUnwatchers ??= new Set;
-            this.optionsUnwatchers.forEach(unwatch => unwatch());
-            this.optionsUnwatchers.clear();
-
-            const options = await Storage.get(updateKeys);
-
-            if (updateKeys === Constants.ALL_OPTION_KEYS) {
-                this.options = options;
-            } else {
-                Object.assign(this.options, options);
-            }
-
-            const keys = this.optionsWatchKeys ?? [];
-
-            for (const key of keys) {
-                this.optionsWatch(key, value => value);
-            }
-
-            this.$emit('options-reloaded', {
-                keys: updateKeys,
-                options,
-            });
-        },
-        optionsWatch(key, func, watchOptions = {}) {
+        // the watcher of a field works only while the screen shows something else than what is saved (docs/DESIGN-SETTINGS.md §7)
+        optionsWatch(key, func, watchOptions) {
             if (key.includes('.')) {
                 throw new Error('only root level option keys supported');
             }
 
-            const unwatch = this.$watch(`options.${key}`, async (...args) => {
+            this.$watch(`options.${key}`, async (...args) => {
+                const shownValue = this.options[key];
+                const savedValue = Settings.get(key);
+
+                if (shownValue === savedValue || JSON.stringify(shownValue) === JSON.stringify(savedValue)) {
+                    return;
+                }
+
                 const value = await func.call(this, ...args);
 
-                if (value !== undefined) {
-                    this.optionsSave(key, value);
+                // the function of the watcher refused to save
+                if (value === undefined) {
+                    return;
                 }
-            }, watchOptions);
 
-            this.optionsUnwatchers.add(unwatch);
+                await this.optionsSave(key, value);
+
+                this.options[key] = Settings.copy(key);
+            }, watchOptions);
         },
-        async optionsSave(key, value) {
-            return await this.sendMessageModule('BG.saveOptions', {[key]: value});
+        optionsSave(key, value) {
+            return Settings.save({[key]: value});
         },
         optionsUpdateColorScheme() {
             if (this.options.colorScheme === 'auto') {

@@ -20,14 +20,16 @@ import * as Messages from '/js/messages.js';
 import Logger, {Logs, Errors, showLog, setDebug, onDebugChanged, setTemporaryInstall} from '/js/logger.js';
 import {objectToNativeError} from '/js/logger-utils.js';
 import * as Utils from '/js/utils.js';
+import {compareNumericVersions} from '/js/version-utils.js';
 import Notification from '/js/notification.js?add-listeners';
-import JSON from '/js/json.js';
 import BatchProcessor from '/js/batch-processor.js';
 import Lang from '/js/lang.js';
-import {initLocalData, stampVersion} from '/js/migration.js';
+import {initLocalData, createFreshData} from '/js/migration.js';
 import * as Broadcast from '/js/broadcast.js';
 import * as Containers from '/js/containers.js?add-listeners';
 import * as Storage from '/js/storage.js';
+import * as Settings from '/js/settings.js';
+import * as AddonData from '/js/addon-data.js';
 import * as Cache from '/js/cache.js';
 import * as File from '/js/file.js';
 import * as Host from '/js/host.js';
@@ -58,7 +60,6 @@ if (storage.debugMode === Constants.DEBUG.AUTO) {
 
 const logger = self.logger = new Logger(Constants.MODULES.BACKGROUND);
 
-const options = self.options = {};
 const NOT_LOADED_ERROR = `[STG] I'm not loaded yet.`;
 
 const ignoreExtForReopenContainer = new Set([...Constants.SAFE_EXTENSIONS_FOR_REOPEN_TAB_IN_CONTAINER]);
@@ -298,7 +299,7 @@ const onPermissionsAdded = logger.catchFunc(async function onPermissionsAdded(pe
     using log = logger.start('onPermissionsAdded', permissions);
 
     if (Permissions.hasAny(permissions, Permissions.BROWSER_SETTINGS)) {
-        await BrowserSettings.set(options.browserSettings);
+        await BrowserSettings.set(Settings.get('browserSettings'));
     }
 });
 
@@ -306,8 +307,8 @@ const onPermissionsRemoved = logger.catchFunc(async function onPermissionsRemove
     using log = logger.start('onPermissionsRemoved', permissions);
 
     if (Permissions.hasAny(permissions, Permissions.NATIVE_MESSAGING)) {
-        if (options.autoBackupLocation === Constants.AUTO_BACKUP_LOCATIONS.HOST) {
-            await saveOptions({
+        if (Settings.get('autoBackupLocation') === Constants.AUTO_BACKUP_LOCATIONS.HOST) {
+            await Settings.save({
                 autoBackupLocation: Constants.AUTO_BACKUP_LOCATIONS.DOWNLOADS,
             });
         }
@@ -322,20 +323,20 @@ async function onAlarm({name}) {
     using log = logger.start('onAlarm', {name});
 
     if (name === LOCAL_BACKUP_ALARM_NAME) {
-        await createBackup({
-            includeFavIconUrl: options.autoBackupIncludeTabFavIcons,
-            includeThumbnail: options.autoBackupIncludeTabThumbnails,
-        }, true)
-            .catch(log.catch("can't createBackup()", {
-                autoBackupIncludeTabFavIcons: options.autoBackupIncludeTabFavIcons,
-                autoBackupIncludeTabThumbnails: options.autoBackupIncludeTabThumbnails,
-            }));
+        const includeFavIconUrl = Settings.get('autoBackupIncludeTabFavIcons');
+        const includeThumbnail = Settings.get('autoBackupIncludeTabThumbnails');
+
+        await createBackup({includeFavIconUrl, includeThumbnail}, true)
+            .catch(log.catch("can't createBackup()", {includeFavIconUrl, includeThumbnail}));
     } else if (name === Cloud.ALARM_NAME) {
         await cloudSync({trigger: Cloud.TRIGGER_AUTO})
             .catch(log.catch("can't auto cloudSync"));
     } else if (name === Cloud.ALARM_NAME_RETRY) {
-        await cloudSync({trigger: Cloud.TRIGGER_RETRY})
-            .catch(log.catch("can't cloudSync retry"));
+        // the sync may have been turned off since the failed attempt (docs/DESIGN-CLOUD-UPLOAD.md §7)
+        if (Settings.get('syncEnable')) {
+            await cloudSync({trigger: Cloud.TRIGGER_RETRY})
+                .catch(log.catch("can't cloudSync retry"));
+        }
     }
 }
 
@@ -353,13 +354,39 @@ function removeListenerOnBeforeRequest() {
 }
 
 // the request handler follows every save of the groups (docs/DESIGN-EVENTS.md §5)
-Groups.on('saved', ({needBlockBeforeRequest}) => {
+function onNeedBlockBeforeRequestUpdated({needBlockBeforeRequest}) {
     if (needBlockBeforeRequest) {
         addListenerOnBeforeRequest();
     } else {
         removeListenerOnBeforeRequest();
     }
-});
+}
+
+// what a changed setting moves in the background, whoever saved it (docs/DESIGN-SETTINGS.md §6)
+async function onHotkeysChanged({newValue: hotkeys}) {
+    const tabs = await Tabs.query({discarded: false});
+
+    for (const tab of tabs) {
+        Tabs.sendMessage(tab.id, {
+            action: 'update-hotkeys',
+            hotkeys,
+        });
+    }
+}
+
+function onLocalBackupScheduleChanged() {
+    resetLocalBackupAlarm();
+}
+
+function onSyncScheduleChanged() {
+    resetSyncAlarm();
+}
+
+async function onBrowserSettingsChanged({newValue: browserSettings}) {
+    if (await BrowserSettings.hasPermission()) {
+        await BrowserSettings.set(browserSettings);
+    }
+}
 
 let offDebugChanged = null;
 
@@ -383,6 +410,13 @@ function addEvents() {
         await MenusMain.groupsUpdated();
         await Browser.actionAllGroups();
     });
+
+    Groups.on('updated.needBlockBeforeRequest', onNeedBlockBeforeRequestUpdated);
+
+    Settings.on('changed.hotkeys', onHotkeysChanged);
+    Settings.on(['changed.autoBackupEnable', 'changed.autoBackupIntervalKey', 'changed.autoBackupIntervalValue'], onLocalBackupScheduleChanged);
+    Settings.on(['changed.syncEnable', 'changed.syncIntervalKey', 'changed.syncIntervalValue'], onSyncScheduleChanged);
+    Settings.on('changed.browserSettings', onBrowserSettingsChanged);
 }
 
 function removeEvents() {
@@ -407,7 +441,16 @@ function removeEvents() {
 
     Extensions.removeListeners();
 
+    Groups.off(onNeedBlockBeforeRequestUpdated);
     removeListenerOnBeforeRequest();
+
+    Settings.off(onHotkeysChanged);
+    Settings.off(onLocalBackupScheduleChanged);
+    Settings.off(onSyncScheduleChanged);
+    Settings.off(onBrowserSettingsChanged);
+
+    // a reload of the add-on follows: a write made before it is told to nobody here (docs/DESIGN-SETTINGS.md §2)
+    Storage.unsubscribe();
 }
 
 function sendMessageFromBackground(...args) {
@@ -472,11 +515,8 @@ Listeners.runtime.onMessageExternal.add(async function onMessageExternal(request
     return await onBackgroundMessage(request, sender);
 });
 
-self.saveOptions = saveOptions;
-
 const INTERNAL_MODULES = {
     BG: {
-        saveOptions,
         restoreBackup,
         clearAddon,
         cloudSync,
@@ -858,7 +898,7 @@ async function onBackgroundMessage(message, sender) {
 
                 break;
             case 'open-manage-groups':
-                if (options.openManageGroupsInTab) {
+                if (Settings.get('openManageGroupsInTab')) {
                     await Tabs.createUrlOnce(Constants.PAGES.MANAGE);
                 } else {
                     const manageStorage = localStorage.create(Constants.MODULES.MANAGE);
@@ -1061,7 +1101,7 @@ async function onBackgroundMessage(message, sender) {
 
                 break;
             case 'start-cloud-sync':
-                if (options.syncEnable) {
+                if (Settings.get('syncEnable')) {
                     const syncResult = await cloudSync({});
 
                     result.ok = syncResult.ok;
@@ -1098,73 +1138,14 @@ async function onBackgroundMessage(message, sender) {
     return result;
 }
 
-async function saveOptions(_options) {
-    using log = logger.start('saveOptions');
-
-    if (!storage.inited) {
-        log.warn('background not yet inited');
-        return;
-    }
-
-    const optionsToSave = {};
-
-    for (const [key, value] of Object.entries(_options)) {
-        if (Constants.ALL_OPTION_KEYS.includes(key)) {
-            optionsToSave[key] = Utils.isPrimitive(value) ? value : JSON.clone(value);
-        } else if (!Constants.NON_OPTION_KEYS.includes(key)) {
-            throw log.error(`option key "${key}" is unknown`);
-        }
-    }
-
-    const optionsKeys = Object.keys(optionsToSave);
-
-    if (!optionsKeys.length) {
-        log.log('options not found');
-        return;
-    }
-
-    // the sync saves every option: an alarm or a broadcast moves only when its own option changed
-    const changedKeys = optionsKeys.filter(key => JSON.stringify(options[key]) !== JSON.stringify(optionsToSave[key]));
-
-    await Storage.set(optionsToSave);
-
-    Object.assign(options, optionsToSave);
-
-    if (changedKeys.includes('hotkeys')) {
-        const tabs = await Tabs.query({discarded: false}),
-            actionData = {
-                action: 'update-hotkeys',
-                hotkeys: options.hotkeys,
-            };
-
-        tabs.forEach(tab => Tabs.sendMessage(tab.id, actionData));
-    }
-
-    if (changedKeys.some(key => ['autoBackupEnable', 'autoBackupIntervalKey', 'autoBackupIntervalValue'].includes(key))) {
-        await resetLocalBackupAlarm();
-    }
-
-    if (changedKeys.some(key => ['syncEnable', 'syncOptionsLocation', 'syncIntervalKey', 'syncIntervalValue'].includes(key))) {
-        await resetSyncAlarm();
-    }
-
-    if (optionsKeys.includes('temporaryContainerTitle')) {
-        await Containers.updateTemporaryContainerTitle(options.temporaryContainerTitle);
-    }
-
-    sendMessageFromBackground('options-updated', {
-        keys: optionsKeys,
-    });
-}
-
 const LOCAL_BACKUP_ALARM_NAME = 'local-backup';
 
 async function resetLocalBackupAlarm() {
     await resetAlarm(
         LOCAL_BACKUP_ALARM_NAME,
-        options.autoBackupEnable,
-        options.autoBackupIntervalKey,
-        options.autoBackupIntervalValue,
+        Settings.get('autoBackupEnable'),
+        Settings.get('autoBackupIntervalKey'),
+        Settings.get('autoBackupIntervalValue'),
         storage.autoBackupLastTimeStamp
     );
 }
@@ -1172,9 +1153,9 @@ async function resetLocalBackupAlarm() {
 async function resetSyncAlarm(useCurrentTimeAsLastRun = false) {
     await resetAlarm(
         Cloud.ALARM_NAME,
-        options.syncEnable,
-        options.syncIntervalKey,
-        options.syncIntervalValue,
+        Settings.get('syncEnable'),
+        Settings.get('syncIntervalKey'),
+        Settings.get('syncIntervalValue'),
         useCurrentTimeAsLastRun ? undefined : Cloud.getLastSyncTime()
     );
 }
@@ -1226,10 +1207,9 @@ async function resetAlarm(
 async function createBackup(params = {}, isAutoBackup = false) {
     using log = logger.start('createBackup', {params, isAutoBackup});
 
-    const data = stampVersion(await Storage.get());
-    const {groups} = await Groups.load(null, true, params);
+    const data = await AddonData.load(params);
 
-    if (isAutoBackup && (!groups.length || groups.filter(gr => !gr.isArchive).every(gr => !gr.tabs.length))) {
+    if (isAutoBackup && (!data.groups.length || data.groups.filter(gr => !gr.isArchive).every(gr => !gr.tabs.length))) {
         log.warn('skip create auto backup, groups are empty');
         return false;
     }
@@ -1240,17 +1220,13 @@ async function createBackup(params = {}, isAutoBackup = false) {
         data.pinnedTabs = Tabs.prepareForSave(pinnedTabs, {includeOpener: false});
     }
 
-    data.groups = groups.map(group => {
+    for (const group of data.groups) {
         if (!group.isArchive) {
             group.subGroups = SubGroups.referencedSubGroups(group);
         }
 
         group.tabs = Tabs.prepareForSave(group.tabs, params);
-
-        return group;
-    });
-
-    data.containers = Containers.getToExport(data);
+    }
 
     if (isAutoBackup) {
         if (data.autoBackupLocation === Constants.AUTO_BACKUP_LOCATIONS.DOWNLOADS) {
@@ -1269,30 +1245,13 @@ async function createBackup(params = {}, isAutoBackup = false) {
     return true;
 }
 
-// data may not be a full backup, but a partial of it
+// data is what the restore dialog hands over, groups always (docs/DESIGN-DATA.md §8)
 async function restoreBackup(data, clearAddonDataBeforeRestore = false) {
-    // before any teardown: a separately downloaded gist restored as a backup holds cloud stubs
-    // {id, uploadToCloud: false} without tabs (migration.js header) - they are not groups and are
-    // dropped; anything else without tabs is a broken file, refuse it while nothing is touched yet
-    data.groups = data.groups?.filter(group => {
-        if (group.uploadToCloud === false && !group.tabs) {
-            return false;
-        }
-
-        if (!group.tabs) {
-            throw logger.error(`group "${group.id}" has no tabs and is not a cloud stub`);
-        }
-
-        return true;
-    });
-
     removeEvents();
 
     sendMessageFromBackground('lock-addon');
 
     await Browser.actionLoading();
-
-    const currentData = {};
 
     if (clearAddonDataBeforeRestore) {
         await clearAddon(false);
@@ -1302,39 +1261,40 @@ async function restoreBackup(data, clearAddonDataBeforeRestore = false) {
 
     Containers.mapDefaultContainer(data, Constants.DEFAULT_COOKIE_STORE_ID);
 
+    // what the restore writes (docs/DESIGN-DATA.md §6): the groups and the settings the backup has, and no other key
+    // of it; with the clearing they go over the data of a new install
+    const result = clearAddonDataBeforeRestore ? createFreshData() : {};
+
+    for (const key of Settings.KEYS) {
+        if (Object.hasOwn(data, key)) {
+            result[key] = data[key];
+        }
+    }
+
+    // the default group keeps the keys the version of the backup did not know (docs/DESIGN-DATA.md §6)
+    if (!clearAddonDataBeforeRestore && Object.hasOwn(result, 'defaultGroupProps')) {
+        result.defaultGroupProps = {
+            ...Groups.getMissingDefaultGroupProps(data.groups, Settings.get('defaultGroupProps')),
+            ...result.defaultGroupProps,
+        };
+    }
+
     if (data.temporaryContainerTitle) {
-        await Containers.updateTemporaryContainerTitle(data.temporaryContainerTitle);
+        await Containers.updateTemporaryContainerTitle(data.temporaryContainerTitle, Containers.TEMPORARY.name);
     }
 
-    // the backup's thumbnails option applies to the restore itself, ahead of the storage write
-    if (clearAddonDataBeforeRestore) {
-        options.showTabsWithThumbnailsInManageGroups = Constants.DEFAULT_OPTIONS.showTabsWithThumbnailsInManageGroups;
+    // the thumbnails option the restore writes applies to the restore itself, ahead of the storage write
+    if (Object.hasOwn(result, 'showTabsWithThumbnailsInManageGroups')) {
+        Cache.setUseThumbnails(result.showTabsWithThumbnailsInManageGroups);
     }
 
-    if (Object.hasOwn(data, 'showTabsWithThumbnailsInManageGroups')) {
-        options.showTabsWithThumbnailsInManageGroups = data.showTabsWithThumbnailsInManageGroups;
-    }
+    // the groups the restored ones are added to
+    const currentGroups = clearAddonDataBeforeRestore
+        ? []
+        : (await Groups.load(null, true, {includeFavIconUrl: true, includeThumbnail: true})).groups;
 
-    Cache.setUseThumbnails(options.showTabsWithThumbnailsInManageGroups);
-
-    if (clearAddonDataBeforeRestore) {
-        currentData.groups = [];
-        currentData.hotkeys = [];
-    } else {
-        [
-            {hotkeys: currentData.hotkeys},
-            {groups: currentData.groups},
-        ] = await Promise.all([
-            Storage.get('hotkeys'),
-            Groups.load(null, true, {includeFavIconUrl: true, includeThumbnail: true}),
-        ]);
-    }
-
-    data.groups ??= [];
-    data.hotkeys ??= [];
-
-    const existGroupIds = new Set(currentData.groups.map(({id}) => id));
-    const subGroupIdsByGroupId = SubGroups.collectSubGroupIds(currentData.groups);
+    const existGroupIds = new Set(currentGroups.map(({id}) => id));
+    const subGroupIdsByGroupId = SubGroups.collectSubGroupIds(currentGroups);
     const restoreGroupIds = new Set(data.groups.map(({id}) => id));
 
     for (const groupToRestore of data.groups) {
@@ -1348,7 +1308,7 @@ async function restoreBackup(data, clearAddonDataBeforeRestore = false) {
     }
 
     const neededContainers = new Set;
-    const defaultGroupProps = clearAddonDataBeforeRestore ? data.defaultGroupProps : options.defaultGroupProps;
+    const defaultGroupProps = clearAddonDataBeforeRestore ? result.defaultGroupProps : Settings.get('defaultGroupProps');
     const restoredAt = Date.now();
 
     data.groups = data.groups.map(group => {
@@ -1394,12 +1354,14 @@ async function restoreBackup(data, clearAddonDataBeforeRestore = false) {
     const restoredGroups = data.groups;
     const restoredGroupIds = restoredGroups.map(group => group.id);
 
-    data.groups = [...currentData.groups, ...restoredGroups];
-    data.hotkeys = [...currentData.hotkeys, ...data.hotkeys];
+    result.groups = [...currentGroups, ...restoredGroups];
 
-    data.hotkeys = data.hotkeys.filter((hotkey, index, self) => {
-        return self.findIndex(h => h.value === hotkey.value) === index;
-    });
+    // without the clearing the hotkeys of the backup join those of the add-on
+    if (!clearAddonDataBeforeRestore && Object.hasOwn(result, 'hotkeys')) {
+        result.hotkeys = [...Settings.get('hotkeys'), ...result.hotkeys].filter((hotkey, index, self) => {
+            return self.findIndex(h => h.value === hotkey.value) === index;
+        });
+    }
 
     const containersStorageMap = new Map;
 
@@ -1412,22 +1374,20 @@ async function restoreBackup(data, clearAddonDataBeforeRestore = false) {
             const newCookieStoreId = await Containers.findExistOrCreateSimilar(cookieStoreId, value, containersStorageMap);
 
             if (newCookieStoreId !== cookieStoreId) {
-                for (const group of data.groups) {
+                for (const group of [...result.groups, result.defaultGroupProps ?? {}]) {
                     if (group.newTabContainer === cookieStoreId) {
                         group.newTabContainer = newCookieStoreId;
                     }
 
-                    group.excludeContainersForReOpen = group.excludeContainersForReOpen
-                        .map(csId => csId === cookieStoreId ? newCookieStoreId : csId);
-
-                    group.catchTabContainers = group.catchTabContainers
-                        .map(csId => csId === cookieStoreId ? newCookieStoreId : csId);
+                    for (const key of ['excludeContainersForReOpen', 'catchTabContainers']) {
+                        if (group[key]) {
+                            group[key] = group[key].map(csId => csId === cookieStoreId ? newCookieStoreId : csId);
+                        }
+                    }
                 }
             }
         }
     }
-
-    delete data.containers;
 
     const allTabs = await Tabs.query({pinned: false}, {
         includeFavIconUrl: true,
@@ -1436,31 +1396,17 @@ async function restoreBackup(data, clearAddonDataBeforeRestore = false) {
 
     await Tabs.reconcile(restoredGroups, allTabs.filter(tab => !existGroupIds.has(tab.groupId)), containersStorageMap);
 
-    {
-        if (Array.isArray(data.pinnedTabs)) {
-            const currentPinnedTabs = await Tabs.query({pinned: true}, {withSession: false});
+    if (Array.isArray(data.pinnedTabs)) {
+        const currentPinnedTabs = await Tabs.query({pinned: true}, {withSession: false});
 
-            data.pinnedTabs = data.pinnedTabs.map(Tabs.tabUrlToAddon).filter(tab => {
-                tab.pinned = true;
-                return !currentPinnedTabs.some(t => t.url === tab.url);
-            });
+        data.pinnedTabs = data.pinnedTabs.map(Tabs.tabUrlToAddon).filter(tab => {
+            tab.pinned = true;
+            return !currentPinnedTabs.some(t => t.url === tab.url);
+        });
 
-            if (data.pinnedTabs.length) {
-                await Tabs.createMultiple(data.pinnedTabs);
-            }
+        if (data.pinnedTabs.length) {
+            await Tabs.createMultiple(data.pinnedTabs);
         }
-
-        delete data.pinnedTabs;
-    }
-
-    let result;
-
-    if (clearAddonDataBeforeRestore) {
-        const defaultOptions = structuredClone(Constants.DEFAULT_OPTIONS);
-
-        result = Object.assign(defaultOptions, data);
-    } else {
-        result = data;
     }
 
     NewCloudGroups.add(restoredGroupIds);
@@ -1537,11 +1483,11 @@ async function cloudSync({
     }
 
     const actionListeners = new Set();
-    actionListeners.add(Cloud.on('sync-start', () => browserActionProgress(0, undefined, false)));
-    actionListeners.add(Cloud.on('sync-progress', ({progress}) => browserActionProgress(progress)));
-    actionListeners.add(Cloud.on('sync-end', () => browserActionProgress(100, syncSuccessColor, true)));
-    actionListeners.add(Cloud.on('sync-error', ({progress}) => browserActionProgress(progress, syncDangerColor, true)));
-    actionListeners.add(Cloud.on('sync-finish', ({ok}) => {
+    actionListeners.add(Cloud.on('start.sync', () => browserActionProgress(0, undefined, false)));
+    actionListeners.add(Cloud.on('progress.sync', ({progress}) => browserActionProgress(progress)));
+    actionListeners.add(Cloud.on('success.sync', () => browserActionProgress(100, syncSuccessColor, true)));
+    actionListeners.add(Cloud.on('fail.sync', ({progress}) => browserActionProgress(progress, syncDangerColor, true)));
+    actionListeners.add(Cloud.on('finish.sync', ({ok}) => {
         if (ok) {
             Browser.actionLoading(false);
         } else {
@@ -1604,7 +1550,7 @@ Listeners.runtime.onInstalled.add(async ({reason, previousVersion, temporary}) =
         reason === browser.runtime.OnInstalledReason.INSTALL ||
         (
             reason === browser.runtime.OnInstalledReason.UPDATE &&
-            Utils.compareNumericVersions(previousVersion, '5.0') < 0
+            compareNumericVersions(previousVersion, '5.0') < 0
         )
     ) {
         log.log('open welcome');
@@ -1626,17 +1572,18 @@ async function init() {
             throw '';
         }
 
-        const dataChanged = new Set;
-
-        Utils.assignKeys(options, data, Constants.ALL_OPTION_KEYS);
-
         NewCloudGroups.keepOnly(data.groups.map(group => group.id));
 
         if (await BrowserSettings.hasPermission()) {
-            await BrowserSettings.set(options.browserSettings);
+            await BrowserSettings.set(data.browserSettings);
         }
 
-        dataChanged.add(Groups.normalizeContainersInGroups(data.groups));
+        if (Groups.normalizeContainersInGroups(data.groups).length) {
+            log.log('the containers that are gone left the groups, saving the groups');
+            await Storage.set({groups: data.groups});
+        }
+
+        await Groups.normalizeContainersInDefaultGroup();
 
         if (data.autoBackupLocation === Constants.AUTO_BACKUP_LOCATIONS.HOST) {
             if (Constants.IS_WINDOWS && await Host.hasPermission()) {
@@ -1646,14 +1593,9 @@ async function init() {
                     });
                 });
             } else {
-                data.autoBackupLocation = Constants.AUTO_BACKUP_LOCATIONS.DOWNLOADS;
-                dataChanged.add(true);
+                log.log('the host is not available, the auto backup goes to the downloads');
+                await Settings.save({autoBackupLocation: Constants.AUTO_BACKUP_LOCATIONS.DOWNLOADS});
             }
-        }
-
-        if (dataChanged.has(true)) {
-            log.log('data was changed, saving data');
-            await Storage.set(data);
         }
 
         let windows = await Windows.load();

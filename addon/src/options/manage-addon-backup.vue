@@ -46,7 +46,7 @@ export default {
             return Object.keys(this.data).some(this.isGeneralOptionsKey, this);
         },
         showHotkeys() {
-            return this.data.hotkeys?.length > 0;
+            return Object.hasOwn(this.data, 'hotkeys');
         },
         readyPinnedTabs() {
             return this.showPinnedTabs && this.includePinnedTabs;
@@ -114,11 +114,11 @@ export default {
         },
 
         getData() {
-            const result = {};
+            const result = {
+                groups: this.groups,
+            };
 
             if (this.getGroups) {
-                result.groups = this.groups;
-
                 if (this.data.containers) {
                     result.containers = this.data.containers;
                 }
