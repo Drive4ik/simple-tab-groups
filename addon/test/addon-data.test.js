@@ -1,6 +1,7 @@
 // The spec `addon-data`: what the data of the add-on consists of, who creates it, how the data of an older format is
 // brought to the format of the add-on, and what a restore of a backup writes. A test is named by its scenario; the
-// scenario with the table has a test per row of the table; the tests that stand on no scenario are the last groups.
+// scenario with the table has a test per row of the table; a test that stands on no scenario says what happens, in
+// lower case, and most of them are the last groups.
 
 import {describe, test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -547,6 +548,338 @@ describe('The inside of a restore', () => {
             assert.deepEqual(defaultGroupProps, {newTabContainer: group.newTabContainer, excludeContainersForReOpen: [group.newTabContainer], isSticky: true});
         });
     }
+});
+
+describe('A restore makes the containers the restored data names', () => {
+    test('A backup describes containers no tab is in', async t => {
+        const {profile, restoreBackup} = await startAddonWithOptionsPage(t);
+        const describeContainer = (cookieStoreId, name) => ({[cookieStoreId]: {name, icon: 'briefcase', color: 'orange', cookieStoreId}});
+
+        await restoreBackup({
+            groups: [{...structuredClone(GROUP_OF_BACKUP), newTabContainer: 'firefox-container-91', catchTabContainers: ['firefox-container-92']}],
+            defaultGroupProps: {newTabContainer: 'firefox-container-93'},
+            containers: {
+                ...describeContainer('firefox-container-91', 'For new tabs'),
+                ...describeContainer('firefox-container-92', 'Caught'),
+                ...describeContainer('firefox-container-93', 'Of the default group'),
+                ...describeContainer('firefox-container-94', 'Not needed'),
+            },
+        }, false);
+
+        const {groups: [group], defaultGroupProps} = profile.snapshot().storage.local;
+        const containers = await profile.addon.background().browser.contextualIdentities.query({}); // the one before the reload is closed
+        const nameOf = id => containers.find(container => container.cookieStoreId === id)?.name;
+
+        assert.deepEqual(
+            [nameOf(group.newTabContainer), group.catchTabContainers.map(nameOf), nameOf(defaultGroupProps.newTabContainer)],
+            ['For new tabs', ['Caught'], 'Of the default group'],
+        );
+        assert.deepEqual(containers.map(container => container.name).toSorted(), ['Caught', 'For new tabs', 'Of the default group']);
+    });
+
+    test('The settings of a backup are restored without its groups', async t => {
+        const {profile, restoreBackup} = await startAddonWithOptionsPage(t);
+        const idInBackup = 'firefox-container-93';
+
+        await restoreBackup({
+            groups: [],
+            defaultGroupProps: {newTabContainer: idInBackup},
+            containers: {[idInBackup]: {name: 'Of the default group', icon: 'briefcase', color: 'orange', cookieStoreId: idInBackup}},
+        }, false);
+
+        const {defaultGroupProps} = profile.snapshot().storage.local;
+        const containers = await profile.addon.background().browser.contextualIdentities.query({}); // the one before the reload is closed
+
+        assert.deepEqual(containers.map(container => [container.name, container.cookieStoreId]), [['Of the default group', defaultGroupProps.newTabContainer]]);
+    });
+});
+
+describe('A tab of an archived group outlives its container', () => {
+    // the data of a new install with one archived group of two tabs, the first of them in the container `cookieStoreId`
+    async function loadDataWithArchive(t, cookieStoreId) {
+        const {create} = await launch(t).addon.background().import('/js/groups.js');
+        const tabs = [{url: 'https://example.com/in-container', title: 'In', cookieStoreId}, {url: 'https://example.com/plain', title: 'Plain'}];
+
+        return {...await loadFreshData(t), groups: [{...create('the-archive', 'Archive'), isArchive: true, tabs}]};
+    }
+
+    const containersOfArchive = profile => profile.snapshot().storage.local.groups[0].tabs.map(tab => tab.cookieStoreId);
+
+    test('The container is removed while the add-on works', async t => {
+        const profile = launch(t, {containers: [{name: 'Work', icon: 'briefcase', color: 'orange'}]});
+        const page = profile.addon.open(OPTIONS_PAGE); // before the start: the add-on meets its tab as it reads the tabs
+        const [{cookieStoreId}] = await page.browser.contextualIdentities.query({});
+        const Constants = await page.import('/js/constants.js');
+
+        await page.browser.storage.local.set(await loadDataWithArchive(t, cookieStoreId));
+
+        const background = await startBackground(profile);
+        const PageTabs = await page.import('/js/tabs.js');
+        const toldGroupIds = [];
+
+        PageTabs.on('updated.group', ({groupId}) => toldGroupIds.push(groupId));
+
+        assert.deepEqual(containersOfArchive(profile), [cookieStoreId, undefined]);
+
+        await background.browser.contextualIdentities.remove(cookieStoreId);
+        await profile.settled();
+
+        assert.deepEqual(containersOfArchive(profile), [Constants.TEMPORARY_CONTAINER, undefined]);
+        assert.deepEqual(toldGroupIds, ['the-archive']);
+        assert.deepEqual(background.uncaught, []);
+    });
+
+    const GONE_ID = 'firefox-container-99';
+
+    // the settings of the group decide, as for a tab of any other container: a group that reopens tabs in its container
+    // takes the tab into it, and where the group keeps the container of a tab, a temporary one stands in for the gone one
+    for (const [groupSettings, getGroupKeys, containerTitle, getExpectedId] of [
+        ['the group reopens tabs in its container', aliveId => ({newTabContainer: aliveId, ifDifferentContainerReOpen: true}), 'the container of the group', aliveId => aliveId],
+        ['the group has no container and reopens tabs', () => ({ifDifferentContainerReOpen: true}), 'no container', () => undefined],
+        ['the group has a container and keeps the containers of tabs', aliveId => ({newTabContainer: aliveId}), 'a temporary container', (aliveId, Constants) => Constants.TEMPORARY_CONTAINER],
+        ['the group has no container and keeps the containers of tabs', () => ({}), 'a temporary container', (aliveId, Constants) => Constants.TEMPORARY_CONTAINER],
+        ['the container of the group is gone too', () => ({newTabContainer: GONE_ID}), 'a temporary container', (aliveId, Constants) => Constants.TEMPORARY_CONTAINER],
+    ]) {
+        for (const isRestore of [false, true]) {
+            test(`${isRestore ? 'a restored backup does not describe the container' : 'the start finds the container gone'}, ${groupSettings}: the tab stays in the archive, in ${containerTitle}`, async t => {
+                const profile = launch(t, {containers: [{name: 'Work', icon: 'briefcase', color: 'orange'}]});
+                const page = profile.addon.open(OPTIONS_PAGE);
+                const [{cookieStoreId: aliveId}] = await page.browser.contextualIdentities.query({});
+                const Constants = await page.import('/js/constants.js');
+                const data = await loadDataWithArchive(t, GONE_ID);
+
+                Object.assign(data.groups[0], getGroupKeys(aliveId));
+
+                await page.browser.storage.local.set(isRestore ? await loadFreshData(t) : data);
+                await startBackground(profile);
+
+                if (isRestore) {
+                    const {sendMessageModule} = (await page.import('/js/messages.js')).connectToBackground('addon-data.test', []);
+
+                    sendMessageModule('BG.restoreBackup', {groups: data.groups}, false); // no answer comes: the add-on reloads
+                    await profile.settled();
+                }
+
+                const [tabInContainer, plainTab] = profile.snapshot().storage.local.groups[0].tabs;
+
+                assert.deepEqual([tabInContainer.cookieStoreId, plainTab.cookieStoreId], [getExpectedId(aliveId, Constants), undefined]);
+            });
+        }
+    }
+
+    test('a restored backup describes the container, and the profile has the same one by another id: the tab of the archive names it by its id here', async t => {
+        const profile = launch(t, {containers: [{name: 'Work', icon: 'briefcase', color: 'orange'}]});
+        const page = profile.addon.open(OPTIONS_PAGE);
+        const [{cookieStoreId: idHere}] = await page.browser.contextualIdentities.query({});
+
+        await startBackground(profile);
+
+        const {groups} = await loadDataWithArchive(t, GONE_ID);
+        const {sendMessageModule} = (await page.import('/js/messages.js')).connectToBackground('addon-data.test', []);
+
+        // no answer comes: the add-on reloads
+        sendMessageModule('BG.restoreBackup', {groups, containers: {[GONE_ID]: {name: 'Work', icon: 'briefcase', color: 'orange', cookieStoreId: GONE_ID}}}, false);
+        await profile.settled();
+
+        assert.deepEqual(profile.snapshot().storage.local.groups[0].tabs.map(tab => tab.cookieStoreId), [idHere, undefined]);
+    });
+
+    test('The removal of an archived group is undone', async t => {
+        const profile = launch(t, {containers: [{name: 'Work', icon: 'briefcase', color: 'orange'}]});
+        const page = profile.addon.open(OPTIONS_PAGE);
+        const [{cookieStoreId}] = await page.browser.contextualIdentities.query({});
+        const Constants = await page.import('/js/constants.js');
+
+        await page.browser.storage.local.set(await loadDataWithArchive(t, cookieStoreId));
+
+        const background = await startBackground(profile);
+        const Groups = await background.import('/js/groups.js');
+
+        await Groups.remove('the-archive');
+        await background.browser.contextualIdentities.remove(cookieStoreId);
+        await profile.settled();
+
+        await Groups.restore('the-archive');
+        await profile.settled();
+
+        assert.deepEqual(profile.snapshot().storage.local.groups[0].tabs.map(tab => tab.cookieStoreId), [Constants.TEMPORARY_CONTAINER, undefined]);
+        assert.deepEqual(background.uncaught, []);
+    });
+
+    test('the start finds the container gone: the sync passes, and the tab taken out of the archive opens in a temporary container', async t => {
+        const stored = {...await loadDataWithArchive(t, GONE_ID), syncOptionsLocation: 'local', githubGistToken: GIST_TOKEN};
+        const {profile, background} = await startAddon(t, stored);
+        const Constants = await background.import('/js/constants.js');
+        const Cloud = await background.import('/js/sync/cloud/cloud.js?can-do-synchronization');
+
+        serveGithubGist(profile, {fileName: Constants.DEFAULT_SYNC_OPTIONS.githubGistFileName, token: GIST_TOKEN});
+
+        const syncResult = await Cloud.synchronization();
+
+        assert.equal(syncResult.ok, true, syncResult.error?.message);
+
+        const Groups = await background.import('/js/groups.js');
+        const Containers = await background.import('/js/containers.js');
+
+        await Groups.archiveToggle('the-archive');
+        await profile.settled();
+
+        const {group} = await Groups.load('the-archive', true);
+
+        assert.deepEqual(group.tabs.map(tab => [tab.url, Containers.isTemporary(tab.cookieStoreId)]), [
+            ['https://example.com/in-container', true],
+            ['https://example.com/plain', false],
+        ]);
+    });
+});
+
+describe('The data that leaves the add-on names no container that is gone', () => {
+    const IN_CONTAINER_URL = 'https://example.com/in-container';
+    const PLAIN_URL = 'https://example.com/plain';
+    const urlsWithContainers = tabs => tabs.map(tab => [tab.url, tab.cookieStoreId]);
+
+    // the add-on at work with a group of two open tabs, the first of them in a container an extension then removes: the
+    // browser leaves such a tab open, under the id of the removed container (docs/BEHAVIOR-CREATE-TABS.md §60)
+    async function startAddonWithTabOfGoneContainer(t, stored = {}) {
+        const profile = launch(t, {
+            containers: [{name: 'Gone', icon: 'briefcase', color: 'orange'}, {name: 'Alive', icon: 'fruit', color: 'red'}],
+            storage: {local: {...await loadFreshData(t), ...stored}},
+        });
+        const background = await startBackground(profile);
+        const Constants = await background.import('/js/constants.js');
+        const Groups = await background.import('/js/groups.js');
+        const [{cookieStoreId: goneId}, {cookieStoreId: aliveId}] = await background.browser.contextualIdentities.query({});
+        const tabInContainer = await background.browser.tabs.create({url: IN_CONTAINER_URL, cookieStoreId: goneId, active: false});
+        const plainTab = await background.browser.tabs.create({url: PLAIN_URL, active: false});
+
+        await profile.settled();
+
+        const group = await Groups.add(undefined, [tabInContainer.id, plainTab.id], 'Open');
+
+        await background.browser.contextualIdentities.remove(goneId);
+        await profile.settled();
+
+        const containerOfOpenTab = async () => (await background.browser.tabs.get(tabInContainer.id)).cookieStoreId;
+
+        return {profile, background, Constants, Groups, group, goneId, aliveId, containerOfOpenTab};
+    }
+
+    // the two ends of the settings of a group: the tab is taken into the container of the group, or its own one is kept
+    const groupTitleOf = groupReopens => `the group ${groupReopens ? 'that reopens tabs in its container' : 'that keeps the containers of tabs'}`;
+    const containerTitleOf = groupReopens => groupReopens ? 'the container of the group' : 'a temporary container';
+    const reopenIn = cookieStoreId => ({newTabContainer: cookieStoreId, ifDifferentContainerReOpen: true});
+
+    for (const groupReopens of [false, true]) {
+        const groupTitle = groupTitleOf(groupReopens);
+        const containerTitle = containerTitleOf(groupReopens);
+
+        test(`${groupTitle}, a sync: it passes, the cloud names the tab by ${containerTitle} and describes no container that is gone, and the tab itself stays as it is`, async t => {
+            const {profile, background, Constants, Groups, group, goneId, aliveId, containerOfOpenTab} = await startAddonWithTabOfGoneContainer(t, {syncOptionsLocation: 'local', githubGistToken: GIST_TOKEN});
+            const Cloud = await background.import('/js/sync/cloud/cloud.js?can-do-synchronization');
+            const gist = serveGithubGist(profile, {fileName: Constants.DEFAULT_SYNC_OPTIONS.githubGistFileName, token: GIST_TOKEN});
+
+            if (groupReopens) {
+                await Groups.update(group.id, reopenIn(aliveId));
+            }
+
+            const syncResult = await Cloud.synchronization();
+
+            assert.equal(syncResult.ok, true, syncResult.error?.message);
+
+            const {groups: [groupInCloud], containers} = gist.read();
+            // the cloud names a container by an id of its own: the name it describes it by
+            const containerOfTabInCloud = containers[groupInCloud.tabs[0].cookieStoreId]?.name ?? groupInCloud.tabs[0].cookieStoreId;
+
+            assert.deepEqual(groupInCloud.tabs.map(tab => tab.url), [IN_CONTAINER_URL, PLAIN_URL]);
+            assert.equal(containerOfTabInCloud, groupReopens ? 'Alive' : Constants.TEMPORARY_CONTAINER);
+            assert.deepEqual(Object.values(containers).map(container => container.name), groupReopens ? ['Alive'] : []);
+            assert.equal(await containerOfOpenTab(), goneId);
+        });
+
+        test(`An open tab of a container that is gone: ${groupReopens ? 'reopens tabs in its container' : 'keeps the containers of tabs'}`, async t => {
+            const {background, Constants, Groups, group, aliveId} = await startAddonWithTabOfGoneContainer(t);
+            const AddonData = await background.import('/js/addon-data.js');
+
+            if (groupReopens) {
+                await Groups.update(group.id, reopenIn(aliveId));
+            }
+
+            const {groups: [groupOfBackup], containers} = await AddonData.load();
+
+            assert.equal(groupOfBackup.tabs[0].cookieStoreId, groupReopens ? aliveId : Constants.TEMPORARY_CONTAINER);
+            assert.deepEqual(Object.values(containers).map(container => container.name), groupReopens ? ['Alive'] : []);
+        });
+    }
+
+    for (const groupReopens of [false, true]) {
+        test(`${groupTitleOf(groupReopens)} is archived, then another container is created: the tab stays in the archive, in ${containerTitleOf(groupReopens)}`, async t => {
+            const {profile, background, Constants, Groups, group, aliveId} = await startAddonWithTabOfGoneContainer(t);
+
+            if (groupReopens) {
+                await Groups.update(group.id, reopenIn(aliveId));
+            }
+
+            await Groups.archiveToggle(group.id);
+            await profile.settled();
+
+            await background.browser.contextualIdentities.create({name: 'Another', icon: 'tree', color: 'green'});
+            await profile.settled();
+
+            const [archivedGroup] = profile.snapshot().storage.local.groups;
+
+            assert.deepEqual(urlsWithContainers(archivedGroup.tabs), [
+                [IN_CONTAINER_URL, groupReopens ? aliveId : Constants.TEMPORARY_CONTAINER],
+                [PLAIN_URL, undefined],
+            ]);
+            assert.deepEqual(background.uncaught, []);
+        });
+
+        test(`${groupTitleOf(groupReopens)} is removed, and the removal is undone: the tab comes back, in ${containerTitleOf(groupReopens)}`, async t => {
+            const {profile, background, Groups, group, aliveId} = await startAddonWithTabOfGoneContainer(t);
+            const Containers = await background.import('/js/containers.js');
+
+            if (groupReopens) {
+                await Groups.update(group.id, reopenIn(aliveId));
+            }
+
+            await Groups.remove(group.id);
+            await profile.settled();
+
+            await Groups.restore(group.id);
+            await profile.settled();
+
+            const {group: restoredGroup} = await Groups.load(group.id, true);
+            const {cookieStoreId} = restoredGroup.tabs.find(tab => tab.url === IN_CONTAINER_URL);
+
+            assert.deepEqual(restoredGroup.tabs.map(tab => tab.url).toSorted(), [IN_CONTAINER_URL, PLAIN_URL]);
+            assert.equal(groupReopens ? cookieStoreId === aliveId : Containers.isTemporary(cookieStoreId), true);
+            assert.deepEqual(background.uncaught, []);
+        });
+    }
+
+    test('The default group names a container that is gone', async t => {
+        const {profile, background} = await startAddon(t, {...await loadFreshData(t), syncOptionsLocation: 'local', githubGistToken: GIST_TOKEN});
+        const Constants = await background.import('/js/constants.js');
+        const Settings = await background.import('/js/settings.js');
+        const AddonData = await background.import('/js/addon-data.js');
+        const Cloud = await background.import('/js/sync/cloud/cloud.js?can-do-synchronization');
+        const gist = serveGithubGist(profile, {fileName: Constants.DEFAULT_SYNC_OPTIONS.githubGistFileName, token: GIST_TOKEN});
+        const goneId = 'firefox-container-99';
+
+        // the setting before the cleaning has had its turn: it names a container that is gone
+        await Settings.save({defaultGroupProps: {newTabContainer: goneId, excludeContainersForReOpen: [goneId], isSticky: true}});
+        await profile.settled();
+
+        const {defaultGroupProps, containers} = await AddonData.load();
+
+        assert.deepEqual(defaultGroupProps, {isSticky: true});
+        assert.deepEqual(containers, {});
+
+        const syncResult = await Cloud.synchronization();
+
+        assert.equal(syncResult.ok, true, syncResult.error?.message);
+        assert.deepEqual(gist.read().defaultGroupProps, {isSticky: true});
+    });
 });
 
 describe('The inside of the migration', () => {

@@ -15,6 +15,7 @@ const mainStorage = localStorage.create(Constants.MODULES.BACKGROUND);
 export default {
     data() {
         this.PAGES = Constants.PAGES;
+        this.DEFAULT_NEW_TAB_CONTAINER = Groups.DEFAULT_NEW_TAB_CONTAINER;
 
         return {
             debugMode: mainStorage.debugMode,
@@ -126,7 +127,7 @@ export default {
         tabGroupsSetupListeners() {
             const list = this.tabGroupsOffListeners = new Set();
 
-            list.add(Containers.onChanged(() => this.onChangedContainers()));
+            list.add(Containers.on('changed', () => this.onChangedContainers()));
 
             list.add(onDebugChanged(mode => this.debugMode = mode));
 

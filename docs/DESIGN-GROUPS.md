@@ -118,11 +118,134 @@ Groups and the like). The private mode is not supported on purpose (`"incognito"
 
 `restoreBackup` (`background.js`) materializes the live groups of the backup through
 `Tabs.reconcile`: a saved tab takes a live tab with the same url and container, otherwise it is
-created (`Tabs.createMultiple`, §4). A container that the restored tabs use and this profile lacks
-is matched by name, color and icon or created (`Containers.findExistOrCreateSimilar`), and the map
-of the old ids to the new ones travels into `reconcile`, so the tabs follow their groups into the
-matched container. The tabs saved in temporary containers (`TEMPORARY_CONTAINER`) and the tabs of
-a container the backup does not describe share one temporary container created for the restore. Without clearing, the current groups stay as they are and only
+created (`Tabs.createMultiple`, §4). A container that the restored groups, their tabs or the
+restored default group name (§8) and this profile lacks is matched by name, color and icon or
+created (`Containers.findExistOrCreateSimilar`), and the groups, their tabs and the default group
+get the id it has here (`AddonData.replaceContainerIds`), before the tabs are reconciled. The tabs
+of a container the backup does not describe get theirs by the settings of their group, a temporary
+one where the group keeps the container of a tab (§9). The tabs saved in temporary containers
+(`TEMPORARY_CONTAINER`), those among them, share one temporary container created for the restore:
+`reconcile` makes it at the first such tab and gives it to the rest.
+Without clearing, the current groups stay as they are and only
 the tabs of no current group are offered for adoption; with clearing, every tab is free. Then the
 add-on reloads, and `initializeGroups` applies the sub-groups of the group loaded in each window
 from the storage (`DESIGN-SUB-GROUPS.md` §6).
+
+## 8. The containers the data names
+
+The data names a container by its id in three places: the keys of a group (`newTabContainer`,
+`catchTabContainers`, `excludeContainersForReOpen`), the tabs of a group, and the default group,
+which has the same keys and holds only those the user changed. Each module knows its own part:
+
+- `containers.js` knows the containers of the browser and nothing of the data;
+- `groups.js` knows where a group names a container. `Groups.replaceContainerIds` is the one place
+  for it: it walks the keys and the tabs of one group, or the keys of the default group, and asks
+  the caller for the id to hold instead of each;
+- `addon-data.js` knows the data as a whole, its groups and its default group
+  (`AddonData.replaceContainerIds`, `getContainerIds`, `mapDefaultContainer`), and walks each of
+  them through the groups module.
+
+Every pass over the containers of the data goes this way — what goes to a backup and to the cloud,
+the mapped ids of a sync and the way back, the new ids of a restore, the cleaning of the
+containers that are gone — so a place added to `Groups.replaceContainerIds` is added to all of
+them. The entries of the migration do not use it: they are frozen.
+
+**An open tab may live in a container that is gone.** The browser lets a tab stay open in a
+container that was removed (`BEHAVIOR-CREATE-TABS.md` §60), through a restart of the browser too
+(§72). `Containers.get` gives no container for
+such an id, and `Containers.isTemporary` says no: it is not a temporary one. The id does not go into
+the data: wherever the tabs of a group are saved — the archiving of the group, its removal with the
+undo, a backup and a sync (`AddonData.load`) — the group goes through the cleaning below first, so
+no backup and no gist names or describes that container.
+
+**A read before the cleaning gives what the cleaning will leave.** A group names a removed container
+until the cleaning has run, a tab of a closed window that waits for a window may name one for long,
+and an open tab names one for as long as it lives. A reader that meets such an id names a fallback:
+`Containers.get(id, fallback)` gives the container of the fallback when the browser has none for the
+id. The fallback repeats the rule of the cleaning below: for the container of a group it is "no
+container" (`Groups.DEFAULT_NEW_TAB_CONTAINER`, the value of `newTabContainer` of a group without
+one), for a tab
+it is a temporary one, after the settings of its group have had their say (`Tabs.getContainerToOpenIn`,
+which the cleaning itself asks, §9). An exclusion of the reopening that names such a container does
+not hold, as after the cleaning, which takes the id out of the list (`Tabs.getNewTabContainer`). So the
+title of a group, the container a new tab of the group gets
+(`Tabs.getNewTabContainer`) and a tab that is opened (`Tabs.create`) are the same before the
+cleaning and after it. Without a fallback `Containers.get` gives nothing for such an id: a backup
+and a sync name none, they need the container as it is.
+
+**A container that is gone leaves the data** (`Groups.replaceGoneContainers`). A key of a group and of
+the default group loses it, and after the removal of a container the button and the menus, which
+name the container of a group, are drawn anew for the groups that changed. They are drawn anew for
+the groups of a container as well when it gets another name, and for the groups that open tabs in
+a temporary container when its title changes (`Containers.on('updated')`, `'updated.temporary'`).
+
+A saved tab — one of an archived group, or one of any group a restore or an undo is about to open —
+stays, whenever the container was found gone: the container was removed just now, the start of the
+add-on found it gone, a restored backup does not describe it, the removal of a group is undone, or a
+group is saved with an open tab of such a container (above). A tab of the user is not removed for a
+container: another add-on may have removed it, it may be gone for years, as in an archive of an
+older version, or the list of the containers could not be read, and then every archive would lose
+its tabs for good. Which container the tab gets is §9: the settings of its group decide, and a
+temporary one stands in where they keep the container of a tab. The data holds
+`TEMPORARY_CONTAINER` for that, as for any tab saved in a temporary container, and the container
+itself is made when the tab opens (`Tabs.create`).
+
+The cleaning is three functions of `groups.js`, each with its own subject:
+
+- `Groups.replaceGoneContainers` — one group. It changes the object it is handed and tells whether it
+  changed it. It is called by the code that is about to save or to open a group that does not come
+  clean from the storage: one with open tabs (the archiving, the removal with the undo,
+  `AddonData.load`) or one from outside (the undo of a removal, a restored backup);
+- `Groups.replaceGoneContainersInDefaultGroup` — the value of the default group setting, the same
+  way, and a key that is left as a clean group has it leaves the value;
+- `Groups.replaceGoneContainersInStorage` — what the add-on stores, the groups and the default group.
+  It alone saves, in a turn of the queue of the groups, and gives the groups as it left them. It runs
+  when a container is removed (`Containers.on('removed')`) — the background puts it on with its other
+  listeners, at the end of its start (`Groups.addListeners`) — and once in the start, right before those
+  listeners: for the containers removed while the add-on was off or starting. The start puts its
+  data in order first and hears the browser after that, so no listener of the background hears what
+  that run saves. Before that run the start reads the groups as they are: the readers above give what
+  the cleaning will leave. A container removed between that run and the listeners waits for the next
+  removal or the next start.
+
+The cleaning does not touch a tab that is open in the browser: what becomes of it is §9.
+
+## 9. The container of a tab in a group
+
+Two settings of a group decide which container a tab of the group lives in: `newTabContainer`, the
+container of the group, and `ifDifferentContainerReOpen`, "reopen a tab of another container in the
+container of the group", with its exclusions `excludeContainersForReOpen`. The rule is in one place,
+`Tabs.getNewTabContainer`:
+
+| The tab is in | The option is off | The option is on |
+| - | - | - |
+| the container of the group | stays | stays |
+| a temporary container | stays | stays |
+| no container | goes to the container of the group | goes to the container of the group; stays when "no container" is among the exclusions |
+| another container | stays | goes to the container of the group; stays when its container is among the exclusions |
+
+For a group without a container "the container of the group" is no container: with the option on a
+tab of another container loses its container there.
+
+The rule is asked at three moments: a tab is created in a group (`Tabs.create`), a tab is moved
+into a group (`Tabs.move`), a tab of a group makes a `GET` request (`onBeforeTabRequest`). An open
+tab whose container is not the answer is closed and created anew in the answer: the copy lives in
+another container, without the site data of the first one.
+
+**A container that is gone** (§8). A tab of a removed container is a tab of another container, and
+the same rule decides, the settings of the group as the user set them; an exclusion that names the
+removed container does not hold. One thing is added. Where
+the rule keeps the container of the tab, an open tab stays as it is, under the id of the removed
+container. A tab that is saved or created cannot keep a container the browser has not: a temporary
+one stands in, so a tab that was in a container stays in one (`Tabs.getContainerToOpenIn`).
+
+| The group | An open tab: a move into the group, a request | A tab that is saved or created |
+| - | - | - |
+| has a container, the option is on | is reopened in the container of the group | the container of the group |
+| has no container, the option is on | is reopened without a container | no container |
+| has a container, the option is off | stays | a temporary container |
+| has no container, the option is off | stays | a temporary container |
+
+A tab is saved by the cleaning of §8 and created by `Tabs.create`, and both ask
+`Tabs.getContainerToOpenIn`: a tab that was saved and is opened later lands where a tab opened at
+once does.

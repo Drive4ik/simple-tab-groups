@@ -21,12 +21,13 @@ export const DEFAULT = {
 };
 const TEMPORARY_SUFIX = '\u229E\u200D\u23F3'; // ⊞ + glue + ⏳
 
+export {on, off} from './broadcast.js?channel=containers';
+
 // one state for the instances of the module, the one with the listeners and the ones without (docs/DESIGN-MODULES.md §2)
 const shared = await sharedState('containers', load);
 
 export const TEMPORARY = shared.TEMPORARY;
 const containers = shared.containers;
-const onChangedListeners = shared.onChangedListeners;
 const contextParams = new URL(import.meta.url).searchParams;
 
 if (contextParams.has('add-listeners')) {
@@ -36,16 +37,38 @@ if (contextParams.has('add-listeners')) {
 } else {
     Settings.on('changed.temporaryContainerTitle', ({newValue}) => TEMPORARY.name = newValue);
 
-    ContainersBroadcast.on('updated', ({containers: updatedContainers}) => {
+    ContainersBroadcast.on('synced', ({containers: syncedContainers, temporary}) => {
         Object.keys(containers).forEach(cookieStoreId => delete containers[cookieStoreId]);
-        Object.assign(containers, updatedContainers);
-        logger.log('containers updated from broadcast');
-        processOnChangedListeners();
+        Object.assign(containers, syncedContainers);
+        Object.assign(TEMPORARY, temporary);
+        logger.log('containers synced');
     });
 }
 
-function broadcastUpdate() {
-    ContainersBroadcast.send({action: 'updated', containers}, {includeSelf: false});
+// the containers for the other contexts (docs/DESIGN-MESSAGES.md §6)
+function sendSynced() {
+    ContainersBroadcast.send({
+        action: 'synced',
+        containers,
+        temporary: TEMPORARY,
+    }, {
+        includeSelf: false,
+    });
+}
+
+function send(action, data) {
+    sendSynced();
+
+    ContainersBroadcast.send({action, ...data});
+
+    sendChanged();
+}
+
+function sendChanged() {
+    const ordinaryContainers = query();
+
+    ContainersBroadcast.send({action: 'changed', containers: ordinaryContainers});
+    ContainersBroadcast.send({action: 'changed:keys', keys: Object.keys(ordinaryContainers)});
 }
 
 function addListeners() {
@@ -64,9 +87,8 @@ export function removeListeners() {
 async function load() {
     return {
         containers: await loadContainers(),
-        onChangedListeners: new Set(),
         TEMPORARY: {
-            color: 'toolbar',
+            color: 'gray',
             colorCode: false,
             cookieStoreId: Constants.TEMPORARY_CONTAINER,
             icon: Constants.TEMPORARY_CONTAINER_ICON,
@@ -91,28 +113,28 @@ async function loadContainers() {
     return result;
 }
 
+// a temporary container gives no event
 function onCreated({contextualIdentity}) {
-    containers[contextualIdentity.cookieStoreId] = contextualIdentity;
+    const {cookieStoreId} = contextualIdentity;
+
+    containers[cookieStoreId] = contextualIdentity;
 
     if (contextualIdentity.name === TEMPORARY.name + TEMPORARY_SUFIX) {
         return;
     }
 
-    broadcastUpdate();
-    processOnChangedListeners();
+    if (isTemporary(cookieStoreId)) {
+        sendSynced();
+    } else {
+        send('added', {container: contextualIdentity});
+    }
 }
 
 function onUpdated({contextualIdentity}) {
     const {cookieStoreId} = contextualIdentity;
-    const isOldNameWasIntermediate = containers[cookieStoreId].name === TEMPORARY.name + TEMPORARY_SUFIX;
-
-    if (!isOldNameWasIntermediate && containers[cookieStoreId].name !== contextualIdentity.name) {
-        if (isTemporary(cookieStoreId) && !isTemporary(null, contextualIdentity)) {
-            Notification(['thisContainerIsNotTemporary', contextualIdentity.name]);
-        } else if (!isTemporary(cookieStoreId) && isTemporary(null, contextualIdentity)) {
-            Notification(['thisContainerNowIsTemporary', contextualIdentity.name]);
-        }
-    }
+    const oldContainer = containers[cookieStoreId];
+    const isOldNameWasIntermediate = oldContainer.name === TEMPORARY.name + TEMPORARY_SUFIX;
+    const wasTemporary = isTemporary(cookieStoreId);
 
     containers[cookieStoreId] = contextualIdentity;
 
@@ -120,33 +142,35 @@ function onUpdated({contextualIdentity}) {
         return;
     }
 
-    broadcastUpdate();
-    processOnChangedListeners();
-}
+    const isNowTemporary = isTemporary(cookieStoreId);
 
-async function onRemoved({contextualIdentity}) {
-    delete containers[contextualIdentity.cookieStoreId];
+    if (wasTemporary && isNowTemporary) {
+        sendSynced();
+        sendChanged();
+    } else if (wasTemporary) {
+        Notification(['thisContainerIsNotTemporary', contextualIdentity.name]);
+        send('added', {container: contextualIdentity});
+    } else if (isNowTemporary) {
+        Notification(['thisContainerNowIsTemporary', contextualIdentity.name]);
+        send('removed', {cookieStoreId});
+    } else {
+        const changeInfo = Object.fromEntries(Object.entries(contextualIdentity).filter(([key, value]) => value !== oldContainer[key]));
 
-    if (isTemporary(contextualIdentity.cookieStoreId, contextualIdentity)) {
-        return;
-    }
-
-    broadcastUpdate();
-    processOnChangedListeners();
-}
-
-export function onChanged(listener) {
-    onChangedListeners.add(listener);
-    return () => onChangedListeners.delete(listener);
-}
-
-function processOnChangedListeners() {
-    for (const listener of onChangedListeners) {
-        try {
-            listener();
-        } catch (e) {
-            logger.error('onChangedListener:', listener.name, e);
+        if (Object.keys(changeInfo).length) {
+            send('updated', {cookieStoreId, changeInfo});
         }
+    }
+}
+
+function onRemoved({contextualIdentity}) {
+    const {cookieStoreId} = contextualIdentity;
+
+    delete containers[cookieStoreId];
+
+    if (isTemporary(cookieStoreId, contextualIdentity)) {
+        sendSynced();
+    } else {
+        send('removed', {cookieStoreId});
     }
 }
 
@@ -175,7 +199,7 @@ export async function createTemporary() {
         name: createTemporaryName(cookieStoreId),
     }).catch(log.catch("can't update"));
 
-    broadcastUpdate();
+    sendSynced();
 
     log.log(cookieStoreId);
 
@@ -233,7 +257,6 @@ export async function findExistOrCreateSimilar(cookieStoreId, containerData = nu
                     icon: containerData.icon,
                 });
                 storageMap.set(cookieStoreId, csId);
-                broadcastUpdate();
             }
         } else {
             storageMap.set(cookieStoreId, (await createTemporary()).cookieStoreId);
@@ -243,13 +266,18 @@ export async function findExistOrCreateSimilar(cookieStoreId, containerData = nu
     return storageMap.get(cookieStoreId);
 }
 
-export function get(cookieStoreId) {
+// fallbackCookieStoreId - the container to give when the browser has no cookieStoreId (docs/DESIGN-GROUPS.md §8)
+export function get(cookieStoreId, fallbackCookieStoreId = null) {
     if (containers[cookieStoreId]) {
         return {...containers[cookieStoreId]};
     } else if (isDefault(cookieStoreId)) {
         return {...DEFAULT};
     } else if (isTemporary(cookieStoreId)) {
         return {...TEMPORARY};
+    }
+
+    if (fallbackCookieStoreId) {
+        return get(fallbackCookieStoreId);
     }
 
     return null;
@@ -281,67 +309,6 @@ export function query(params = {}) {
     return result;
 }
 
-export function getToExport(storageData) {
-    const containersToExport = new Set;
-
-    // the default group names containers too; it holds only the keys the user changed
-    for (const group of [...storageData.groups, storageData.defaultGroupProps]) {
-        group.tabs?.forEach(tab => containersToExport.add(tab.cookieStoreId));
-        containersToExport.add(group.newTabContainer);
-        group.catchTabContainers?.forEach(cookieStoreId => containersToExport.add(cookieStoreId));
-        group.excludeContainersForReOpen?.forEach(cookieStoreId => containersToExport.add(cookieStoreId));
-    }
-
-    for (const cookieStoreId of containersToExport) {
-        if (isDefault(cookieStoreId) || isTemporary(cookieStoreId)) {
-            containersToExport.delete(cookieStoreId);
-        }
-    }
-
-    const result = {};
-
-    for (const cookieStoreId of containersToExport) {
-        result[cookieStoreId] = {...containers[cookieStoreId]};
-    }
-
-    return result;
-}
-
-// normalize default cookie store id: icecat-default => firefox-default
-export function mapDefaultContainer(storageData, defaultCookieStoreId) {
-    function normalize(group) {
-        if (!group) {
-            return;
-        }
-
-        group.tabs?.forEach(tab => {
-            if (tab.cookieStoreId && isDefault(tab.cookieStoreId)) {
-                tab.cookieStoreId = defaultCookieStoreId;
-            }
-        });
-
-        if (group.newTabContainer && isDefault(group.newTabContainer)) {
-            group.newTabContainer = defaultCookieStoreId;
-        }
-
-        if (group.catchTabContainers) {
-            group.catchTabContainers = group.catchTabContainers.map(cookieStoreId => {
-                return isDefault(cookieStoreId) ? defaultCookieStoreId : cookieStoreId;
-            });
-        }
-
-        if (group.excludeContainersForReOpen) {
-            group.excludeContainersForReOpen = group.excludeContainersForReOpen.map(cookieStoreId => {
-                return isDefault(cookieStoreId) ? defaultCookieStoreId : cookieStoreId;
-            });
-        }
-    }
-
-    storageData.groups.forEach(normalize);
-
-    normalize(storageData.defaultGroupProps);
-}
-
 export async function removeTemporaryUnusedBy(tabs) {
     using log = logger.start(removeTemporaryUnusedBy);
 
@@ -352,7 +319,7 @@ export async function removeTemporaryUnusedBy(tabs) {
 
     await remove(tempContainersToRemove).catch(log.catch("can't remove"));
 
-    broadcastUpdate();
+    sendSynced();
 
     log.log('removed count:', tempContainersToRemove.length);
 }
@@ -381,8 +348,8 @@ export async function updateTemporaryContainerTitle(title, oldTitle) {
         Listeners.contextualIdentities.onUpdated.add(onUpdated, {waitListener: false});
     }
 
-    if (cookieStoreIds.length) {
-        broadcastUpdate();
+    if (title !== oldTitle) {
+        send('updated.temporary', {temporary: TEMPORARY});
     }
 
     log.log('updated count:', cookieStoreIds.length);

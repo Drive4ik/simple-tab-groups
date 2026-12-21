@@ -30,10 +30,10 @@ The query tells an instance what it is in this graph:
 - `cloud.js?can-do-synchronization` — this instance may run a sync. Only the background imports
   it so.
 
-What follows: a variable of a module is not shared by its instances. A list of subscribers kept
-in a variable of `containers.js` would be one list in the instance the background imports and
-another one in the instance `groups.js` imports, and a subscriber of the second would never hear
-of what the first learned. What the instances of one context must have in common is kept as §2
+What follows: a variable of a module is not shared by its instances. The containers kept in a
+variable of `containers.js` would be one list in the instance the background imports and another
+one in the instance `groups.js` imports, and the second would never hold what the first learned
+from the browser. What the instances of one context must have in common is kept as §2
 says. A module with one instance in a context needs none of that: its variables are its state.
 
 ## 2. The state the instances share: `shared-state.js`
@@ -61,11 +61,12 @@ Who stands on it:
   (`DESIGN-QUEUES.md` §5);
 - `operations.js` — the count of the running operations and the handlers of the idle moment
   (`DESIGN-QUEUES.md` §4);
-- `containers.js` — the containers of the browser, the temporary container and the subscribers of
-  `Containers.onChanged`. The state is loaded, so it is a promise. The background has two
-  instances of the module: the one with the listeners of the browser events and the one the
-  other modules import. A subscriber of the second is called when the first learns of a change,
-  and both read the same containers.
+- `containers.js` — the containers of the browser and the temporary container. The state is
+  loaded, so it is a promise. The background has two instances of the module: the one with the
+  listeners of the browser events and the one the other modules import. Both read the same
+  containers, so what the first learns the second holds. The subscribers of `Containers.on` need no
+  shared state: they are the handlers of the channel `containers`, and both instances import that
+  channel by one address (§1, `DESIGN-MESSAGES.md` §6).
 
 `listeners.js` keeps what its instances share under symbols of its own: it is shared with the
 plugins and imports no module of the add-on (`DESIGN-LISTENERS.md` §4). `settings.js` does not

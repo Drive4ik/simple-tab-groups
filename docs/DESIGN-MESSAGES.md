@@ -112,7 +112,7 @@ A channel is `broadcast.js`. The query of the import names it (`broadcast.js?cha
 and every distinct name is a `BroadcastChannel` of that name with the handlers of its context
 (`DESIGN-MODULES.md` §1). An event sent on a channel reaches the handlers of every open context
 of the add-on; the sender's own context gets it too, unless the sender leaves itself out, as the
-channels of tabs, windows and containers do. The channels and their events:
+channels of tabs and windows do. The channels and their events:
 
 - `stg`, the main channel, the one of an import without a query — what belongs to no module of its
   own: `show-error-notification`, a document asks the background for the notification of an error
@@ -129,8 +129,29 @@ channels of tabs, windows and containers do. The channels and their events:
   `fail.sync`, and `finish.sync`, the last three with the result of the sync; `request.sync.ui`
   and `response.sync.ui`, the question of the background whether a page shows the sync and the
   answer of such a page (`DESIGN-CLOUD-UPLOAD.md` §7);
-- `containers` — `updated {containers}`;
+- `containers` — the events of `Containers.on`, the table below;
 - `debug` — `changed {mode}`.
+
+The events of the containers. The background hears the browser and raises them, every context
+hears them, the background too. They tell of the ordinary containers and of the temporary
+container as the add-on describes it (`Containers.TEMPORARY`); a temporary container of the browser
+comes and goes with no event, and one whose color or icon was changed by hand gives `changed`
+alone: a page draws its tabs anew.
+
+| Event | Fields | When |
+| - | - | - |
+| `added` | `{container}` | an ordinary container appeared |
+| `updated` | `{cookieStoreId, changeInfo}` | the name, the color or the icon of an ordinary container changed |
+| `removed` | `{cookieStoreId}` | an ordinary container is gone |
+| `updated.temporary` | `{temporary}` | the title of the temporary container changed; the whole `Containers.TEMPORARY` |
+| `changed` | `{containers}` | after each of the events above: the ordinary containers, what `Containers.query()` gives |
+| `changed:keys` | `{keys}` | the same, the ids alone |
+
+A container renamed into a temporary one is `removed`, a temporary one renamed out of it is `added`.
+By the time a handler is called, `Containers.get` and `Containers.query` of its context give the new
+state: the background sends the other contexts the containers themselves, the temporary ones too,
+ahead of an event and at every change of a temporary one — the message `synced` of the same channel,
+which is the module's own.
 
 Two modules raise events that are no channel: the add-on sends nothing between the contexts for
 them. The browser tells every context of a write of the storage itself (`BEHAVIOR-STORAGE.md`

@@ -2073,6 +2073,8 @@ one cookie set through `cookies.set` for `https://example.com/` in its store.
 - **A surviving tab works.** `plain` navigated to `https://example.com/?tab=plain` by `tabs.update`
   and loaded, still under the removed `cookieStoreId`.
 
+What a restart of the browser leaves of such tabs is §72.
+
 | tab index | 0 | 1 | 2 | 3 |
 | - | - | - | - | - |
 | before | pinned(p) | x* | plain | hid(h) |
@@ -2709,6 +2711,49 @@ R48.04, three at once:
     4ms  contextualIdentities.update     p3 final  resolved
 ```
 
+### 72. The tabs of a removed container come back from a browser restart under the removed `cookieStoreId`, a hidden one still hidden; the containers API does not know that id, its cookie store stays listed with the tabs, a `tabs.create` into it is still refused, and the containers created after the restart get the next numbers — the removed id is not given out again (R36.03)
+
+From `round-36`, run in December 2026 on Firefox 163. The container `stg-test` held `plain` and
+`hid` (hidden by `tabs.hide`), was removed as in §60, and the browser was restarted with "Open
+previous windows and tabs" on.
+
+- **The tabs come back as they were.** Both are there after the restart, each under the
+  `cookieStoreId` of the removed container, `hid` still hidden; both come back discarded.
+- **The removed id stays what §60 left it.** `contextualIdentities.get` of it rejects
+  (`Invalid contextual identity: …`), `contextualIdentities.query({})` does not list it,
+  `cookies.getAllCookieStores()` lists its store with the 2 tabs, `tabs.query({cookieStoreId})`
+  returns the two, and `tabs.create({cookieStoreId})` rejects (`No cookie store exists with ID …`).
+- **The id is not given out again.** Three containers created after the restart got the numbers
+  +1, +2 and +3 against the removed one, and the two tabs still reported the removed id after that:
+  a new container does not take the tabs of a removed one.
+
+Tested exactly this: a container made and removed through the API in one session, one restart,
+three containers created after it. A container removed in the settings of the browser was not part
+of the run.
+
+| tab index | 0 | 1 | 2 |
+| - | - | - | - |
+| before | x* | plain | hid(h) |
+| `contextualIdentities.remove(container)  // plain and hid(h) are open in it` — settled 258 ms | | | |
+| removed | x* | plain | hid(h) |
+| after the restart | x* | plain | hid(h) |
+| `tabs.create({url: new, cookieStoreId: the removed container})` — settled 255 ms | | | |
+| created | x* | plain | hid(h) |
+
+- before the restart, plain: alive, container the removed container, hidden false, discarded false, status complete
+- before the restart, hid: alive, container the removed container, hidden true, discarded false, status complete
+- after the restart, plain: alive, container the removed container, hidden false, discarded true, status complete
+- after the restart, hid: alive, container the removed container, hidden true, discarded true, status complete
+- contextualIdentities.get(the removed id): rejected - Invalid contextual identity: firefox-container-58
+- contextualIdentities.query({}): the removed id is not listed
+- the store of the removed id is listed by getAllCookieStores with 2 tab(s)
+- tabs.query({cookieStoreId: the removed id}): 2 tab(s): plain, hid
+- three containers created after the restart, their numbers against the removed one: +1, +2, +3
+- the removed id is not given out again
+- after the new containers, plain: alive, container the removed container, hidden false, discarded true, status complete
+- after the new containers, hid: alive, container the removed container, hidden true, discarded true, status complete
+- tabs.create in the removed container: rejected - No cookie store exists with ID firefox-container-58
+
 ---
 
 ## Conclusions for the add-on
@@ -2859,6 +2904,13 @@ R48.04, three at once:
   by the list of tabs it is handed, so the list comes from `Tabs.removeUnusedTemporaryContainers`
   alone — every tab of the browser, with no filter of window type or pinning — and a container a
   pinned tab or a tab of a `popup` window still uses is kept (DESIGN-GROUPS.md §4).
+- **A tab of a removed container is a state that lasts** (§60, §72): the tab lives on under an id
+  the browser has no container for, through a restart of the browser too, so "an id without a
+  container" is not a moment between two events. The add-on names what to do with such an id where
+  it reads it and where it saves the tabs of a group (DESIGN-GROUPS.md §8), and keeps no list of
+  the removed containers in the memory of the background: the list would be gone at the restart,
+  the tab would not. In the run the id was given to none of the three containers created after the
+  restart, so such a tab did not end up in a container of another name.
 - **The per-tab mute flag removed right at the resolve covers the add-on's own hide and show**
   (§62, as BEHAVIOR-MOVE-TABS.md §2 does for a move): `tabs.onUpdated {hidden}` is delivered before
   `tabs.hide()` and `tabs.show()` resolve, so the synchronous skip check at the top of the
@@ -2880,8 +2932,8 @@ R48.04, three at once:
   `containers.js` tells the rename of its own new temporary container by the intermediate name the
   container still has in the memory of the add-on when the event comes. So `update` there writes
   the new name into that memory at its resolve and never ahead of the call. A name written ahead
-  of the call makes `onUpdated` take the rename for a change of the user: the subscribers of
-  `Containers.onChanged` are told, and the handler of the groups takes a turn of its queue and
+  of the call makes `onUpdated` take the rename for a change of the user: `removed` of
+  `Containers.on` goes out, and the handler of the groups takes a turn of its queue and
   reads every group for every temporary container.
 
 ## Open questions

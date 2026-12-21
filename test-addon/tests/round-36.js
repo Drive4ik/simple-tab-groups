@@ -11,11 +11,17 @@ and type popup, window.open with window features from a page that lives in the c
 windows.create with the tabId of a container tab - and which of those tabs
 tabs.query({windowType: 'normal'}) and tabs.query({}) return (R36.02). The facts behind STG's cleanup
 of temporary containers: the list of tabs it is handed must name every container a tab still uses.
-The expectations are the facts of BEHAVIOR-CREATE-TABS.md 60 and 61.
-Needs the cookies and contextualIdentities permissions, creates and removes its own container;
+The tabs of a removed container across a browser restart - a plain and a hidden one: do they come
+back and under which cookieStoreId, what the containers and the cookies API answer for the removed id
+after the restart, and which numbers the containers created after it get against the removed one -
+is the id of a removed container ever given out again (R36.03, stops and asks for the restart).
+The expectations are the facts of BEHAVIOR-CREATE-TABS.md 60, 61 and 72.
+Needs the cookies and contextualIdentities permissions, creates and removes its own containers;
 R36.01 loads ${NETWORK_URL}. R36.02 calls window.open from a page of the add-on without a user
 gesture: when the browser blocks it, the test stops and asks to allow the pop-up in the bar, as
-R21.03 needed.`;
+R21.03 needed.
+
+PRECONDITION for R36.03: about:preferences → Startup → "Open previous windows and tabs" must be ON.`;
 
 const LINK_URL = browser.runtime.getURL('link.html');
 const COOKIE = {name: 'stg-test', value: 'container'};
@@ -55,6 +61,26 @@ async function storeState(cookieStoreId) {
 }
 
 const describeStore = ({listed, tabs}) => listed ? `listed by getAllCookieStores with ${tabs} tab(s)` : 'not listed by getAllCookieStores';
+
+const numberOfContainer = cookieStoreId => Number(/\d+$/.exec(cookieStoreId)[0]);
+
+// the named tabs of the scene window, found by their names: what each reports, 'gone' for one that is not there
+async function readTabsOfRemovedContainer(t, label, names, cookieStoreId) {
+    const tabs = await browser.tabs.query({windowId: t.win});
+    const readings = {};
+
+    for (const name of names) {
+        const tab = tabs.find(tab => nameFromUrl(tab.url) === name);
+
+        readings[name] = tab
+            ? {container: container(tab, cookieStoreId, 'the removed container'), hidden: tab.hidden, discarded: tab.discarded, status: tab.status}
+            : 'gone';
+
+        t.note(`${label}, ${name}: ${tab ? `alive, container ${readings[name].container}, hidden ${tab.hidden}, discarded ${tab.discarded}, status ${tab.status}` : 'gone'}`);
+    }
+
+    return readings;
+}
 
 // a window the step made: its type, and the container of its named tab once the tab has loaded
 async function inspectWindow(t, windowId, name, cookieStoreId) {
@@ -300,6 +326,114 @@ export const tests = [
             t.expectRow('after (B: popB)', ['popB*']);
             t.expectRow('after (C: c)', ['c*']);
         });
+    },
+},
+
+{
+    id: 'R36.03',
+    title: 'a container removed under open tabs, then a browser restart - do the tabs come back and under which cookieStoreId, what the containers and the cookies API answer for the removed id, which numbers the containers created after the restart get against the removed one; stops and asks for the restart',
+    async run(t) {
+        await t.scene(['x']);
+
+        await withContainer(t, async cookieStoreId => {
+            await createInContainer(t, 'plain', cookieStoreId);
+            await createInContainer(t, 'hid', cookieStoreId);
+            await t.settled();
+
+            const hidden = await t.hide(['hid']);
+            t.require('hid is hidden', hidden.length === 1, `tabs.hide returned ${hidden.length} id(s)`);
+
+            await t.snap('before');
+
+            const removed = await t.step('contextualIdentities.remove(container)  // plain and hid(h) are open in it', () => outcome(browser.contextualIdentities.remove(cookieStoreId)), {snap: 'removed'});
+            t.require('the container is removed', !removed.error, removed.error ?? '');
+
+            t.data.removedId = cookieStoreId;
+
+            const beforeRestart = await readTabsOfRemovedContainer(t, 'before the restart', ['plain', 'hid'], cookieStoreId);
+
+            t.expectRow('removed', ['x*', 'plain', 'hid(h)']);
+            t.expect('before the restart the tabs live under the removed cookieStoreId (BEHAVIOR-CREATE-TABS.md §60)', beforeRestart, {
+                plain: {container: 'the removed container', hidden: false, discarded: false, status: 'complete'},
+                hid: {container: 'the removed container', hidden: true, discarded: false, status: 'complete'},
+            });
+
+            await t.restart();
+        });
+    },
+    async afterRestart(t) {
+        const {removedId} = t.data;
+        const restored = {
+            plain: {container: 'the removed container', hidden: false, discarded: true, status: 'complete'},
+            hid: {container: 'the removed container', hidden: true, discarded: true, status: 'complete'},
+        };
+
+        await t.snap('after the restart');
+
+        const afterRestart = await readTabsOfRemovedContainer(t, 'after the restart', ['plain', 'hid'], removedId);
+
+        const get = await outcome(browser.contextualIdentities.get(removedId));
+        const identities = await browser.contextualIdentities.query({});
+        const isListed = identities.some(identity => identity.cookieStoreId === removedId);
+        const store = await storeState(removedId);
+        const byStore = await outcome(browser.tabs.query({cookieStoreId: removedId}));
+        const namesByStore = byStore.error ? 'rejected' : byStore.value.map(tab => nameFromUrl(tab.url));
+
+        t.note(`contextualIdentities.get(the removed id): ${get.error ? `rejected - ${get.error}` : 'resolved, the container exists'}`);
+        t.note(`contextualIdentities.query({}): the removed id is ${isListed ? 'listed' : 'not listed'}`);
+        t.note(`the store of the removed id is ${describeStore(store)}`);
+        t.note(`tabs.query({cookieStoreId: the removed id}): ${byStore.error ? `rejected - ${byStore.error}` : `${namesByStore.length} tab(s): ${namesByStore.join(', ') || '-'}`}`);
+
+        t.expectRow('after the restart', ['x*', 'plain', 'hid(h)']);
+        t.expect('the tabs come back discarded under the removed cookieStoreId, the hidden one hidden (BEHAVIOR-CREATE-TABS.md §72)', afterRestart, restored);
+        t.expect('the containers API does not know the removed id, its store stays listed with the tabs, tabs.query by it returns them (§72)', {get: verdict(get), isListed, store, tabs: byStore.error ? 'rejected' : namesByStore.toSorted()}, {
+            get: 'rejected',
+            isListed: false,
+            store: {listed: true, tabs: 2},
+            tabs: ['hid', 'plain'],
+        });
+
+        const freshIds = [];
+
+        try {
+            for (const name of ['after-1', 'after-2', 'after-3']) {
+                const identity = await browser.contextualIdentities.create({name: `stg-test-${name}`, color: 'blue', icon: 'fingerprint'});
+
+                freshIds.push(identity.cookieStoreId);
+            }
+
+            // a container is told by its number against the removed one, never by its id
+            const offsets = freshIds.map(cookieStoreId => numberOfContainer(cookieStoreId) - numberOfContainer(removedId));
+            const isGivenOutAgain = freshIds.includes(removedId);
+
+            t.note(`three containers created after the restart, their numbers against the removed one: ${offsets.map(offset => offset > 0 ? `+${offset}` : String(offset)).join(', ')}`);
+            t.note(`the removed id is ${isGivenOutAgain ? 'GIVEN OUT AGAIN to a new container' : 'not given out again'}`);
+
+            const afterNewContainers = await readTabsOfRemovedContainer(t, 'after the new containers', ['plain', 'hid'], removedId);
+
+            t.expect('the containers created after the restart get the next numbers, the removed id is not given out again (§72)', {offsets, isGivenOutAgain}, {offsets: [1, 2, 3], isGivenOutAgain: false});
+            t.expect('the tabs still report the removed cookieStoreId after the new containers (§72)', afterNewContainers, restored);
+        } finally {
+            for (const cookieStoreId of freshIds) {
+                await browser.contextualIdentities.remove(cookieStoreId).catch(error => t.note(`container removal failed: ${error.message}`));
+            }
+        }
+
+        const created = await t.step('tabs.create({url: new, cookieStoreId: the removed container})', async () => {
+            const result = await outcome(browser.tabs.create({windowId: t.win, url: t.tabUrl('new'), active: false, cookieStoreId: removedId}));
+
+            if (result.value) {
+                t.bind(result.value.id, 'new');
+                t.createdByAction.add(result.value.id);
+            }
+
+            return result;
+        }, {snap: 'created'});
+
+        t.note(`tabs.create in the removed container: ${created.error ? `rejected - ${created.error}` : `resolved, the tab reports container ${container(created.value, removedId, 'the removed container')}`}`);
+
+        t.expect('tabs.create into the removed container is still refused (§72)', verdict(created), 'rejected');
+        t.expectRow('created', ['x*', 'plain', 'hid(h)']);
     },
 },
 

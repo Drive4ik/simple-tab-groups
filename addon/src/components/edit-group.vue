@@ -37,6 +37,7 @@ export default {
     data() {
         this.PAGES = Constants.PAGES;
         this.DEFAULT_CONTAINER = Containers.DEFAULT;
+        this.DEFAULT_NEW_TAB_CONTAINER = Groups.DEFAULT_NEW_TAB_CONTAINER;
         this.TEMPORARY_CONTAINER = Containers.TEMPORARY;
         this.GROUP_ICON_VIEW_TYPES = Constants.GROUP_ICON_VIEW_TYPES;
         this.TITLE_VARIABLES = {
@@ -169,7 +170,7 @@ export default {
             return !group.isArchive;
         });
 
-        this.offChangedContainers = Containers.onChanged(() => this.containers = Containers.query());
+        this.offChangedContainers = Containers.on('changed', ({containers}) => this.containers = containers);
 
         if (!this.isDefaultGroup) {
             for (const cookieStoreId of [Constants.DEFAULT_COOKIE_STORE_ID, ...Object.keys(this.containers)]) {
@@ -443,7 +444,7 @@ export default {
     <div class="field">
         <label class="label colon" v-text="lang('alwaysOpenTabsInContainer')"></label>
         <div class="field">
-            <div class="control" :class="{'has-icons-left': group.newTabContainer !== DEFAULT_CONTAINER.cookieStoreId}">
+            <div class="control" :class="{'has-icons-left': group.newTabContainer !== DEFAULT_NEW_TAB_CONTAINER}">
                 <div class="select is-fullwidth">
                     <select v-model="group.newTabContainer">
                         <option
@@ -453,7 +454,7 @@ export default {
                             v-text="container.name"></option>
                     </select>
                 </div>
-                <span v-if="group.newTabContainer !== DEFAULT_CONTAINER.cookieStoreId" class="icon is-left">
+                <span v-if="group.newTabContainer !== DEFAULT_NEW_TAB_CONTAINER" class="icon is-left">
                     <figure :class="`image is-16x16 userContext-icon identity-icon-${(containers[group.newTabContainer] ?? TEMPORARY_CONTAINER).icon} identity-color-${(containers[group.newTabContainer] ?? TEMPORARY_CONTAINER).color}`"></figure>
                 </span>
             </div>
@@ -469,8 +470,8 @@ export default {
         <div v-if="group.ifDifferentContainerReOpen" class="field">
             <label class="label colon" v-text="lang('excludeContainersForReOpen')"></label>
             <div class="checkboxes as-column containers">
-                <label class="checkbox" :disabled="group.newTabContainer === DEFAULT_CONTAINER.cookieStoreId">
-                    <input type="checkbox" v-model="group.excludeContainersForReOpen" :value="DEFAULT_CONTAINER.cookieStoreId" :disabled="group.newTabContainer === DEFAULT_CONTAINER.cookieStoreId" />
+                <label class="checkbox" :disabled="group.newTabContainer === DEFAULT_NEW_TAB_CONTAINER">
+                    <input type="checkbox" v-model="group.excludeContainersForReOpen" :value="DEFAULT_CONTAINER.cookieStoreId" :disabled="group.newTabContainer === DEFAULT_NEW_TAB_CONTAINER" />
                     <span class="overflow-wrap-anywhere" v-text="DEFAULT_CONTAINER.name"></span>
                 </label>
                 <label v-for="container in containers" :key="container.cookieStoreId" class="checkbox" :disabled="container.cookieStoreId === group.newTabContainer">

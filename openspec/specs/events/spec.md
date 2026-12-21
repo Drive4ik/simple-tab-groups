@@ -3,7 +3,8 @@
 ## Purpose
 
 The events the modules of the add-on raise for each other and for the pages through `on` (`Groups.on`, `Tabs.on`,
-`Windows.on`, `Cloud.on`, `Storage.on`, `Settings.on`): what a handler gets and what the name of an event says.
+`Windows.on`, `Containers.on`, `Cloud.on`, `Storage.on`, `Settings.on`): what a handler gets and what the name of an
+event says.
 
 ### Terms
 

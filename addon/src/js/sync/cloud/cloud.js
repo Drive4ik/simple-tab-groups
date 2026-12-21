@@ -226,6 +226,9 @@ async function sync(trust = null, revision = null, progressFunc = null) {
         isFirstLocalSync: !trust && !sameGist,
         keepLocalTabsSince: trust === TRUST_CLOUD ? now : lastSyncTime,
         newCloudGroupIds: null,
+        localContainers: null,
+        localContainersMap: new Map,
+        cloudContainersMap: new Map,
     };
 
     let syncResult;
@@ -234,10 +237,19 @@ async function sync(trust = null, revision = null, progressFunc = null) {
     // one queue turn for the snapshot, the merge and the local save: edits made while the tabs
     // are applied and the gist is uploaded land after the turn and win over the stale snapshot
     await Groups.save(async () => {
-        const localData = await AddonData.load();
+        const {containers, ...localData} = await AddonData.load();
         const groupIdsBefore = groupIdsInRow(localData.groups);
 
-        Containers.mapDefaultContainer(localData, Constants.DEFAULT_COOKIE_STORE_ID_FIREFOX);
+        AddonData.mapDefaultContainer(localData, Constants.DEFAULT_COOKIE_STORE_ID_FIREFOX);
+
+        // the cloud has one name for every temporary container
+        AddonData.replaceContainerIds(localData, cookieStoreId => {
+            if (Containers.isTemporary(cookieStoreId)) {
+                return Constants.TEMPORARY_CONTAINER;
+            }
+
+            return cookieStoreId;
+        });
 
         const localGroupIds = new Set(localData.groups.map(group => group.id));
         syncContext.newCloudGroupIds = NewCloudGroups.getIds().intersection(localGroupIds);
@@ -246,8 +258,9 @@ async function sync(trust = null, revision = null, progressFunc = null) {
 
         // the first gist is made of the keys of the cloud: no local-only setting (docs/DESIGN-CLOUD-UPLOAD.md §6)
         if (!cloudData) {
-            cloudData = Object.fromEntries([...Constants.CLOUD_DATA_KEYS, 'containers'].map(key => [key, structuredClone(localData[key])]));
+            cloudData = Object.fromEntries(Constants.CLOUD_DATA_KEYS.map(key => [key, structuredClone(localData[key])]));
             cloudData.groups = cloudData.groups.filter(group => group.uploadToCloud);
+            cloudData.containers = containers;
         }
 
         syncResult = await syncData(localData, cloudData, sourceOfTruth, syncContext, createCloudProgress(46, 48))
@@ -260,7 +273,7 @@ async function sync(trust = null, revision = null, progressFunc = null) {
         isGroupsChanged = syncResult.changes.local.groupIds.size > 0 || groupIdsInRow(syncResult.localData.groups) !== groupIdsBefore;
 
         // before the settings: the default group names the container too
-        Containers.mapDefaultContainer(syncResult.localData, Constants.DEFAULT_COOKIE_STORE_ID);
+        AddonData.mapDefaultContainer(syncResult.localData, Constants.DEFAULT_COOKIE_STORE_ID);
 
         const {settingKeys} = syncResult.changes.local;
 
@@ -440,7 +453,7 @@ async function syncData(localData, cloudData, sourceOfTruth, syncContext, progre
         cloud: resultMigrate.migrated,
     };
 
-    await mapContainers(localData, cloudData);
+    await mapContainers(localData, cloudData, syncContext);
 
     // the merge, subject by subject (docs/DESIGN-CLOUD-UPLOAD.md §7)
     await syncOptions(localData, cloudData, sourceOfTruth, changes);
@@ -454,7 +467,7 @@ async function syncData(localData, cloudData, sourceOfTruth, syncContext, progre
 
     progressFunc?.(70);
 
-    await syncContainers(localData, cloudData);
+    await syncContainers(localData, cloudData, syncContext);
 
     cloudData = structuredClone(cloudData);
 
@@ -1128,11 +1141,11 @@ function syncDefaultGroup(localData, cloudData, sourceOfTruth, changes, isCloudM
     assignGroupKeys(localData.defaultGroupProps, cloudData.defaultGroupProps, sourceOfTruth, changes);
 }
 
-async function syncContainers(localData, cloudData) {
-    const localUnMap = new Map([...localData.containers.map].map(e => e.reverse()));
-    const cloudUnMap = new Map([...cloudData.containers.map].map(e => e.reverse()));
+async function syncContainers(localData, cloudData, syncContext) {
+    const localUnMap = new Map([...syncContext.localContainersMap].map(e => e.reverse()));
+    const cloudUnMap = new Map([...syncContext.cloudContainersMap].map(e => e.reverse()));
 
-    // make Businesscircle#red => firefox-container-1; not in the local map: a new container from the cloud
+    // make mapped-container-1 => firefox-container-1; not in the local map: a new container from the cloud
     await mapDataContainers(localData, async mappedCookieStoreId => {
         const cloudCookieStoreId = cloudUnMap.get(mappedCookieStoreId);
 
@@ -1142,8 +1155,8 @@ async function syncContainers(localData, cloudData) {
             icon: cloudData.containers[cloudCookieStoreId].icon,
         });
 
-        localData.containers[newContainer.cookieStoreId] = newContainer;
-        localData.containers.map.set(newContainer.cookieStoreId, stringifyContainer(newContainer));
+        syncContext.localContainers[newContainer.cookieStoreId] = newContainer;
+        syncContext.localContainersMap.set(newContainer.cookieStoreId, mappedCookieStoreId);
 
         return newContainer.cookieStoreId;
     }, localUnMap);
@@ -1152,7 +1165,7 @@ async function syncContainers(localData, cloudData) {
     let containerIndex = 1;
     cloudData.containers = {};
 
-    // make Businesscircle#red => cloud-container-1
+    // make mapped-container-1 => cloud-container-1
     await mapDataContainers(cloudData, mappedCookieStoreId => {
         const localCookieStoreId = localUnMap.get(mappedCookieStoreId);
 
@@ -1164,87 +1177,52 @@ async function syncContainers(localData, cloudData) {
         const cloudCookieStoreId = 'cloud-container-' + containerIndex++;
 
         cloudData.containers[cloudCookieStoreId] = {
-            ...localData.containers[localCookieStoreId],
+            ...syncContext.localContainers[localCookieStoreId],
             cookieStoreId: cloudCookieStoreId,
         };
 
         return cloudCookieStoreId;
     });
-
-    // never saved into the storage
-    delete localData.containers;
 }
 
-// make firefox-container-1 => Businesscircle#red
-async function mapContainers(localData, cloudData) {
-    localData.containers ??= {};
-    localData.containers.map = new Map;
+// make firefox-container-1 => mapped-container-1; a label, not the name: the merge hands the data to code that
+// reads ids (docs/DESIGN-CLOUD-UPLOAD.md §7)
+async function mapContainers(localData, cloudData, syncContext) {
+    const mappedCookieStoreIds = new Map;
 
-    for (const [cookieStoreId, container] of Object.entries(Containers.query({temporaryContainers: true}))) {
-        if (Containers.isTemporary(cookieStoreId)) {
-            localData.containers.map.set(cookieStoreId, Constants.TEMPORARY_CONTAINER);
-        } else {
-            localData.containers[cookieStoreId] = container;
-            localData.containers.map.set(cookieStoreId, stringifyContainer(container));
-        }
+    function getMappedCookieStoreId({name, color, icon}) {
+        return mappedCookieStoreIds.getOrInsertComputed(`${name}${color}${icon}`, () => {
+            return `mapped-container-${mappedCookieStoreIds.size + 1}`;
+        });
+    }
+
+    syncContext.localContainers = Containers.query();
+
+    for (const [cookieStoreId, container] of Object.entries(syncContext.localContainers)) {
+        syncContext.localContainersMap.set(cookieStoreId, getMappedCookieStoreId(container));
     }
 
     // every id is in the map already, the map func is never called
-    await mapDataContainers(localData, null, localData.containers.map);
+    await mapDataContainers(localData, null, syncContext.localContainersMap);
 
     cloudData.containers ??= {};
-    cloudData.containers.map = new Map;
 
     await mapDataContainers(cloudData, cookieStoreId => {
-        return stringifyContainer(cloudData.containers[cookieStoreId]);
-    }, cloudData.containers.map);
+        return getMappedCookieStoreId(cloudData.containers[cookieStoreId]);
+    }, syncContext.cloudContainersMap);
 }
 
-function stringifyContainer({name, color, icon}) {
-    return [name, color, icon].join('');
-}
-
-async function mapDataContainers(data, joinSplitFunc, containersMap = new Map) {
+async function mapDataContainers(data, mapMissingCookieStoreIdFunc, containersMap = new Map) {
     containersMap.set(Constants.DEFAULT_COOKIE_STORE_ID, Constants.DEFAULT_COOKIE_STORE_ID);
     containersMap.set(Constants.TEMPORARY_CONTAINER, Constants.TEMPORARY_CONTAINER);
 
-    for (const group of [...data.groups, data.defaultGroupProps]) {
-        await eachGroupContainerKeyMap(group, async cookieStoreId => {
-            if (!containersMap.has(cookieStoreId)) {
-                containersMap.set(cookieStoreId, await joinSplitFunc(cookieStoreId));
-            }
-
-            return containersMap.get(cookieStoreId);
-        });
-    }
-}
-
-async function eachGroupContainerKeyMap(group, asyncMapFunc) {
-    const GROUP_CONTAINER_KEYS = [
-        'newTabContainer',
-        'excludeContainersForReOpen',
-        'catchTabContainers',
-    ];
-
-    for (const containerKey of GROUP_CONTAINER_KEYS) {
-        if (Object.hasOwn(group, containerKey)) {
-            const result = [];
-
-            for (const cookieStoreId of [group[containerKey]].flat()) {
-                result.push(await asyncMapFunc(cookieStoreId, containerKey));
-            }
-
-            group[containerKey] = Array.isArray(group[containerKey]) ? result : result[0];
+    for (const cookieStoreId of AddonData.getContainerIds(data)) {
+        if (!containersMap.has(cookieStoreId)) {
+            containersMap.set(cookieStoreId, await mapMissingCookieStoreIdFunc(cookieStoreId));
         }
     }
 
-    if (group.tabs) {
-        for (const tab of group.tabs) {
-            if (tab.cookieStoreId) {
-                tab.cookieStoreId = await asyncMapFunc(tab.cookieStoreId, 'cookieStoreId');
-            }
-        }
-    }
+    AddonData.replaceContainerIds(data, cookieStoreId => containersMap.get(cookieStoreId));
 }
 
 function isEqual(value1, value2) {

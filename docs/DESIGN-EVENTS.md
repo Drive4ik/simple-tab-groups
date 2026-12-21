@@ -61,7 +61,9 @@ Whether the requests are needed is known to the groups module, which holds the g
 save; the handler is the background's. Between them goes a fact, not a command: every `Groups.save`
 sends `updated.needBlockBeforeRequest` on the `groups` channel with the verdict — on every save,
 not only when the verdict became another one, since adding or removing the handler twice changes
-nothing. The background decides at the start of the add-on by the loaded groups, right after it
+nothing. The background decides at the start of the add-on by the groups of the storage, as the
+cleaning of the containers has just left them (`Groups.replaceGoneContainersInStorage`,
+`DESIGN-GROUPS.md` §8), right after it
 has put its listeners on (`addEvents`), and from then on adds or removes the handler by that
 event, until `removeEvents` takes the subscription and the handler off. A save of the groups made
 earlier in the start moves nothing: the start is still putting the groups into the windows, and

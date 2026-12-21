@@ -611,12 +611,10 @@ export async function create({url, active, pinned, title, index, windowId, opene
 
     tab.cookieStoreId = cookieStoreId || Constants.DEFAULT_COOKIE_STORE_ID;
 
-    tab.cookieStoreId = getNewTabContainer(tab, {newTabContainer, ifDifferentContainerReOpen, excludeContainersForReOpen});
+    tab.cookieStoreId = getContainerToOpenIn(tab, {newTabContainer, ifDifferentContainerReOpen, excludeContainersForReOpen});
 
     if (tab.cookieStoreId === Constants.TEMPORARY_CONTAINER) {
         tab.cookieStoreId = (await Containers.createTemporary()).cookieStoreId;
-    } else {
-        tab.cookieStoreId = Containers.get(tab.cookieStoreId).cookieStoreId;
     }
 
     const newTab = await browser.tabs.create(tab);
@@ -2027,7 +2025,11 @@ export function prepareForSaveTab(
     }
 
     if (!Containers.isDefault(cookieStoreId)) {
-        tab.cookieStoreId = Containers.isTemporary(cookieStoreId) ? Constants.TEMPORARY_CONTAINER : cookieStoreId;
+        if (Containers.isTemporary(cookieStoreId)) {
+            tab.cookieStoreId = Constants.TEMPORARY_CONTAINER;
+        } else {
+            tab.cookieStoreId = cookieStoreId;
+        }
     }
 
     if (includeGroupId && groupId) {
@@ -2061,18 +2063,28 @@ export function prepareForSaveTab(
 
 export function getNewTabContainer(
         {cookieStoreId},
-        {newTabContainer = Constants.DEFAULT_COOKIE_STORE_ID, ifDifferentContainerReOpen, excludeContainersForReOpen = []}
+        {newTabContainer, ifDifferentContainerReOpen, excludeContainersForReOpen = []}
     ) {
+    const {cookieStoreId: groupCookieStoreId} = Containers.get(newTabContainer, Groups.DEFAULT_NEW_TAB_CONTAINER);
 
-    if (cookieStoreId === newTabContainer || Containers.isTemporary(cookieStoreId)) {
+    if (cookieStoreId === groupCookieStoreId || Containers.isTemporary(cookieStoreId)) {
         return cookieStoreId;
     }
 
     if (ifDifferentContainerReOpen) {
-        return excludeContainersForReOpen.includes(cookieStoreId) ? cookieStoreId : newTabContainer;
+        const isExcluded = excludeContainersForReOpen.includes(cookieStoreId) && Boolean(Containers.get(cookieStoreId));
+
+        return isExcluded ? cookieStoreId : groupCookieStoreId;
     }
 
-    return Containers.isDefault(cookieStoreId) ? newTabContainer : cookieStoreId;
+    return Containers.isDefault(cookieStoreId) ? groupCookieStoreId : cookieStoreId;
+}
+
+// for a tab that is created or saved: a container that is gone becomes a temporary one (docs/DESIGN-GROUPS.md §9)
+export function getContainerToOpenIn(tab, containerParams) {
+    const cookieStoreId = getNewTabContainer(tab, containerParams);
+
+    return Containers.get(cookieStoreId, Constants.TEMPORARY_CONTAINER).cookieStoreId;
 }
 
 // every tab of the browser, the pinned ones and the windows of every type (docs/DESIGN-GROUPS.md §4)

@@ -489,7 +489,7 @@ export default {
             const tab = Utils.getLastActiveTab(tabs);
 
             if (tab) {
-                const tabContainer = Containers.get(tab.cookieStoreId);
+                const tabContainer = Containers.get(tab.cookieStoreId, Containers.DEFAULT.cookieStoreId);
 
                 if (tabContainer.cookieStoreId !== newTabContainer) {
                     return tabContainer?.[key];
@@ -720,7 +720,7 @@ export default {
                                 </figure>
                             </div>
                             <div class="item-title clip-text icon-text">
-                                <figure v-if="group.newTabContainer !== DEFAULT_COOKIE_STORE_ID" :class="`icon image is-16x16 userContext-icon identity-icon-${containers[group.newTabContainer]?.icon} identity-color-${containers[group.newTabContainer]?.color}`"></figure>
+                                <figure v-if="group.newTabContainer !== DEFAULT_NEW_TAB_CONTAINER" :class="`icon image is-16x16 userContext-icon identity-icon-${containers[group.newTabContainer]?.icon} identity-color-${containers[group.newTabContainer]?.color}`"></figure>
                                 <figure v-if="group.isArchive" class="icon image is-16x16">
                                     <img src="/icons/archive.svg" />
                                 </figure>
@@ -847,7 +847,7 @@ export default {
                             </figure>
                         </div>
                         <div class="item-title clip-text icon-text">
-                            <figure v-if="group.newTabContainer !== DEFAULT_COOKIE_STORE_ID" :title="containers[group.newTabContainer]?.name" :class="`icon image is-16x16 userContext-icon identity-icon-${containers[group.newTabContainer]?.icon} identity-color-${containers[group.newTabContainer]?.color}`"></figure>
+                            <figure v-if="group.newTabContainer !== DEFAULT_NEW_TAB_CONTAINER" :title="containers[group.newTabContainer]?.name" :class="`icon image is-16x16 userContext-icon identity-icon-${containers[group.newTabContainer]?.icon} identity-color-${containers[group.newTabContainer]?.color}`"></figure>
                             <figure v-if="group.isArchive" class="icon image is-16x16">
                                 <img src="/icons/archive.svg" />
                             </figure>
@@ -975,7 +975,7 @@ export default {
                     <img :src="groupToShow.iconUrlToDisplay" />
                 </figure>
                 <div class="item-title icon-text is-justify-content-center clip-text">
-                    <figure v-if="groupToShow.newTabContainer !== DEFAULT_COOKIE_STORE_ID" :title="containers[groupToShow.newTabContainer]?.name" :class="`icon image is-16x16 userContext-icon identity-icon-${containers[groupToShow.newTabContainer]?.icon} identity-color-${containers[groupToShow.newTabContainer]?.color}`"></figure>
+                    <figure v-if="groupToShow.newTabContainer !== DEFAULT_NEW_TAB_CONTAINER" :title="containers[groupToShow.newTabContainer]?.name" :class="`icon image is-16x16 userContext-icon identity-icon-${containers[groupToShow.newTabContainer]?.icon} identity-color-${containers[groupToShow.newTabContainer]?.color}`"></figure>
                     <figure v-if="groupToShow.isArchive" class="icon image is-16x16">
                         <img src="/icons/archive.svg" />
                     </figure>

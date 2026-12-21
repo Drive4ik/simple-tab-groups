@@ -264,7 +264,8 @@ Read at the moment of use:
 **The data of the add-on as one object.** A backup and a sync begin with the same thing: the
 settings, the version of their format, the groups with their tabs and the containers those groups,
 their tabs and the default group use, in one object. `AddonData.load` builds it, and both take it from there, so a new key of the
-data is added in one place and neither of the two can miss it. The settings in it are a copy from
+data is added in one place and neither of the two can miss it. The same module holds the passes
+over the containers that whole object names (`DESIGN-GROUPS.md` §8). The settings in it are a copy from
 the mirror (§1), not a read of the storage: the object is the caller's own, and the merge of a
 sync writes into it. What is in the data is the keys of the settings, `version` and `groups`
 (`DESIGN-DATA.md` §1); the other keys of the storage — the tabs to restore, the token and the
@@ -282,10 +283,12 @@ at the start of its turn. Closing the tabs can take seconds, and an edit of the 
 made on a page meanwhile would be overwritten by the copy from before it. Between the read and
 the write stands one save of the groups.
 
-A container that is gone leaves the default group as it leaves the groups, by the same rules and at
-the same two moments: when the containers of the browser change, in the turn of the queue of the
-groups that clears the groups, and at the start of the add-on. A key that is left as a clean group
-has it leaves the setting. An id that stayed would stop every sync, which names the containers of
+A container that is gone leaves the default group as it leaves the groups (`DESIGN-GROUPS.md` §8):
+the setting is cleaned and saved together with the groups, in the same turn of the queue of the
+groups (`Groups.replaceGoneContainersInStorage`), when a container is removed and once
+in the start of the add-on. The data of the add-on asked for as one object (`AddonData.load`), before
+a backup and a sync, cleans its own copy and saves nothing: that turn may still be waiting. A key
+that is left as a clean group has it leaves the setting. An id that stayed would stop every sync, which names the containers of
 the default group too, and would pass to every new group.
 
 **The sync.** A cloud sync reads the settings, changes them and writes them back too: it takes
@@ -322,8 +325,10 @@ Subscribed to `Settings.on('changed.<key>')`:
   background and on a page alike.
 - `containers.js` — `temporaryContainerTitle`. The title in the memory is the setting at the load
   of the module. On a change the instance that hears the events of the containers, the
-  background's (`DESIGN-MODULES.md` §1), renames the temporary containers there are, and the
-  other contexts get the renamed containers from it on the `containers` channel. Every other
+  background's (`DESIGN-MODULES.md` §1), renames the temporary containers there are and tells every
+  context of the new title, `updated.temporary` of `Containers.on` (`DESIGN-MESSAGES.md` §6), with
+  no temporary container to rename as well; the renamed containers reach the other contexts ahead
+  of that event. Every other
   instance, the second one of the background and the one of a page, only takes the new title into
   its memory. The containers to rename are found by the old title, which the event carries, and
   not by the title in the memory. The two instances of the background share that memory

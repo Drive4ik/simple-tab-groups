@@ -48,7 +48,7 @@ export default {
         showHotkeys() {
             return Object.hasOwn(this.data, 'hotkeys');
         },
-        readyPinnedTabs() {
+        getPinnedTabs() {
             return this.showPinnedTabs && this.includePinnedTabs;
         },
         getGeneral() {
@@ -61,7 +61,7 @@ export default {
             return this.groups.length > 0;
         },
         enableGetData() {
-            return this.getGeneral || this.getHotkeys || this.getGroups;
+            return this.getGeneral || this.getHotkeys || this.getGroups || this.getPinnedTabs;
         },
     },
     mounted() {
@@ -118,14 +118,13 @@ export default {
                 groups: this.groups,
             };
 
-            if (this.getGroups) {
-                if (this.data.containers) {
-                    result.containers = this.data.containers;
-                }
+            // the groups and the default group name the containers
+            if (this.data.containers && (this.getGroups || this.getGeneral)) {
+                result.containers = this.data.containers;
+            }
 
-                if (this.readyPinnedTabs) {
-                    result.pinnedTabs = this.data.pinnedTabs;
-                }
+            if (this.getPinnedTabs) {
+                result.pinnedTabs = this.data.pinnedTabs;
             }
 
             if (this.getGeneral) {

@@ -397,6 +397,7 @@ function addEvents() {
     Windows.addListeners();
     External.addListeners();
     SubGroups.addListeners();
+    Groups.addListeners();
 
     Permissions.onAdded.add(onPermissionsAdded);
     Permissions.onRemoved.add(onPermissionsRemoved);
@@ -426,6 +427,7 @@ function removeEvents() {
     Windows.removeListeners();
     External.removeListeners();
     SubGroups.removeListeners();
+    Groups.removeListeners();
 
     Permissions.onAdded.clear();
     Permissions.onRemoved.clear();
@@ -1039,7 +1041,7 @@ async function onBackgroundMessage(message, sender) {
             case 'exclude-container-for-group':
                 const group = groupsById.get(data.groupId);
 
-                if (!group || !data.cookieStoreId || Containers.get(data.cookieStoreId).cookieStoreId !== data.cookieStoreId) {
+                if (!group || !data.cookieStoreId || Containers.get(data.cookieStoreId, Containers.DEFAULT.cookieStoreId).cookieStoreId !== data.cookieStoreId) {
                     throw log.error('invalid groupId or cookieStoreId');
                 }
 
@@ -1259,7 +1261,7 @@ async function restoreBackup(data, clearAddonDataBeforeRestore = false) {
         // await Utils.wait(1000);
     }
 
-    Containers.mapDefaultContainer(data, Constants.DEFAULT_COOKIE_STORE_ID);
+    AddonData.mapDefaultContainer(data, Constants.DEFAULT_COOKIE_STORE_ID);
 
     // what the restore writes (docs/DESIGN-DATA.md §6): the groups and the settings the backup has, and no other key
     // of it; with the clearing they go over the data of a new install
@@ -1307,7 +1309,6 @@ async function restoreBackup(data, clearAddonDataBeforeRestore = false) {
         }
     }
 
-    const neededContainers = new Set;
     const defaultGroupProps = clearAddonDataBeforeRestore ? result.defaultGroupProps : Settings.get('defaultGroupProps');
     const restoredAt = Date.now();
 
@@ -1340,14 +1341,6 @@ async function restoreBackup(data, clearAddonDataBeforeRestore = false) {
             }
         }
 
-        for (const tab of newGroup.tabs) {
-            if (Containers.isDefault(tab.cookieStoreId) || Containers.isTemporary(tab.cookieStoreId)) {
-                continue;
-            }
-
-            neededContainers.add(tab.cookieStoreId);
-        }
-
         return newGroup;
     });
 
@@ -1366,27 +1359,22 @@ async function restoreBackup(data, clearAddonDataBeforeRestore = false) {
     const containersStorageMap = new Map;
 
     if (data.containers) {
+        const neededIds = AddonData.getContainerIds({groups: restoredGroups, defaultGroupProps: result.defaultGroupProps});
+
         for (const [cookieStoreId, value] of Object.entries(data.containers)) {
-            if (!neededContainers.has(cookieStoreId)) {
+            if (!neededIds.has(cookieStoreId)) {
                 continue;
             }
 
-            const newCookieStoreId = await Containers.findExistOrCreateSimilar(cookieStoreId, value, containersStorageMap);
-
-            if (newCookieStoreId !== cookieStoreId) {
-                for (const group of [...result.groups, result.defaultGroupProps ?? {}]) {
-                    if (group.newTabContainer === cookieStoreId) {
-                        group.newTabContainer = newCookieStoreId;
-                    }
-
-                    for (const key of ['excludeContainersForReOpen', 'catchTabContainers']) {
-                        if (group[key]) {
-                            group[key] = group[key].map(csId => csId === cookieStoreId ? newCookieStoreId : csId);
-                        }
-                    }
-                }
-            }
+            await Containers.findExistOrCreateSimilar(cookieStoreId, value, containersStorageMap);
         }
+
+        AddonData.replaceContainerIds(result, id => containersStorageMap.get(id) ?? id);
+    }
+
+    // the containers the backup does not describe
+    for (const group of restoredGroups) {
+        Groups.replaceGoneContainers(group);
     }
 
     const allTabs = await Tabs.query({pinned: false}, {
@@ -1578,13 +1566,6 @@ async function init() {
             await BrowserSettings.set(data.browserSettings);
         }
 
-        if (Groups.normalizeContainersInGroups(data.groups).length) {
-            log.log('the containers that are gone left the groups, saving the groups');
-            await Storage.set({groups: data.groups});
-        }
-
-        await Groups.normalizeContainersInDefaultGroup();
-
         if (data.autoBackupLocation === Constants.AUTO_BACKUP_LOCATIONS.HOST) {
             if (Constants.IS_WINDOWS && await Host.hasPermission()) {
                 Host.checkVersion().catch(e => {
@@ -1644,9 +1625,12 @@ async function init() {
         await MenusMain.create();
         log.log('MenusMain.create finish');
 
+        // the containers removed while the add-on was off or starting (docs/DESIGN-GROUPS.md §8)
+        const {groups} = await Groups.replaceGoneContainersInStorage();
+
         addEvents();
 
-        if (Groups.isNeedBlockBeforeRequest(data.groups)) {
+        if (Groups.isNeedBlockBeforeRequest(groups)) {
             log.log('addListenerOnBeforeRequest');
             addListenerOnBeforeRequest();
         }

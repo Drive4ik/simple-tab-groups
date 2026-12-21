@@ -27,6 +27,9 @@ import GroupsHistory from './groups-history.js';
 
 export {on, off} from './broadcast.js?channel=groups';
 
+// newTabContainer of a group that has no container
+export const DEFAULT_NEW_TAB_CONTAINER = Constants.DEFAULT_COOKIE_STORE_ID;
+
 const logger = new Logger(Constants.MODULES.GROUPS);
 const mainStorage = localStorage.create(Constants.MODULES.BACKGROUND);
 const windowsWithLoadingGroups = new Set();
@@ -287,10 +290,8 @@ export function sendUpdated(groupId, changeInfo) {
     send('updated', {groupId, changeInfo});
 }
 
-function sendUpdatedContainers(groups) {
-    for (const {id, newTabContainer, catchTabContainers, excludeContainersForReOpen} of groups) {
-        sendUpdated(id, {newTabContainer, catchTabContainers, excludeContainersForReOpen});
-    }
+function sendUpdatedContainers({id, newTabContainer, catchTabContainers, excludeContainersForReOpen}) {
+    sendUpdated(id, {newTabContainer, catchTabContainers, excludeContainersForReOpen});
 }
 
 export function sendRemoved(groupId, windowId) {
@@ -309,27 +310,23 @@ export function sendUpdatedAll() {
     send('updated.all');
 }
 
-if (Constants.IS_BACKGROUND_PAGE) {
-    Containers.onChanged(async () => {
-        if (!mainStorage.inited) {
-            return;
+const offListeners = new Set;
+
+export function addListeners() {
+    offListeners.add(Containers.on('removed', replaceGoneContainersInStorage));
+
+    offListeners.add(Containers.on('updated', ({cookieStoreId, changeInfo}) => {
+        if (Object.hasOwn(changeInfo, 'name')) {
+            redrawGroupsOfContainer(cookieStoreId);
         }
+    }));
 
-        using log = logger.start('Containers.onChanged listener');
+    offListeners.add(Containers.on('updated.temporary', ({temporary}) => redrawGroupsOfContainer(temporary.cookieStoreId)));
+}
 
-        using turn = await writeQueue.wait('containers-changed');
-
-        const {groups} = await load();
-        const changedGroups = normalizeContainersInGroups(groups);
-
-        if (changedGroups.length) {
-            await save.call(turn, groups);
-
-            sendUpdatedContainers(changedGroups);
-        }
-
-        await normalizeContainersInDefaultGroup();
-    });
+export function removeListeners() {
+    offListeners.forEach(off => off());
+    offListeners.clear();
 }
 
 export async function load(groupId = null, withTabs = false, params) {
@@ -427,7 +424,7 @@ export function create(id, title, defaultGroupProps = {}) {
         prependTitleToWindow: false,
         uploadToCloud: true,
         exportToBookmarks: true,
-        newTabContainer: Constants.DEFAULT_COOKIE_STORE_ID,
+        newTabContainer: DEFAULT_NEW_TAB_CONTAINER,
         ifDifferentContainerReOpen: false,
         excludeContainersForReOpen: [],
         isSticky: false,
@@ -701,6 +698,8 @@ async function addUndoRemove(groupToRemove) {
     // the saved tabs carry their subGroupId - on restore Tabs.create writes it back into sessions
     groupToRemove.subGroups = SubGroups.referencedSubGroups(groupToRemove);
 
+    replaceGoneContainers(groupToRemove);
+
     groupToRemove.tabs = Tabs.prepareForSave(groupToRemove.tabs, {
         includeFavIconUrl: true,
         includeThumbnail: false,
@@ -766,15 +765,13 @@ export async function restore(groupId) {
 
         SubGroups.reissueSubGroupIds(group, SubGroups.collectSubGroupIds(groups));
 
-        groups.splice(index, 0, group);
+        replaceGoneContainers(group);
 
-        const changedGroups = normalizeContainersInGroups(groups);
+        groups.splice(index, 0, group);
 
         NewCloudGroups.add(group.id);
 
         await save.call(turn, groups);
-
-        sendUpdatedContainers(changedGroups);
     }
 
     if (group.tabs.length && !group.isArchive) {
@@ -842,8 +839,7 @@ export async function update(groupId, updateData) {
     sendUpdated(groupId, updateData);
 
     if (updateDataKeys.intersection(KEYS_RESPONSIBLE_VIEW).size) {
-        await Browser.actionGroup(group);
-        await MenusMain.updateGroup(group).catch(log.catchSilent('cant update menus'));
+        await redraw(group, log);
     }
 
     if (updateDataKeys.has('title')) {
@@ -1080,6 +1076,9 @@ export async function archiveToggle(groupId) {
 
             group.isArchive = true;
             group.subGroups = SubGroups.referencedSubGroups(group);
+
+            replaceGoneContainers(group);
+
             group.tabs = Tabs.prepareForSave(group.tabs, {
                 includeFavIconUrl: true,
                 includeThumbnail: true,
@@ -1113,7 +1112,7 @@ export function mapForExternalExtension(group) {
         isArchive: group.isArchive,
         isSticky: group.isSticky,
         iconUrl: getIconUrl(group),
-        contextualIdentity: Containers.get(group.newTabContainer),
+        contextualIdentity: Containers.get(group.newTabContainer, DEFAULT_NEW_TAB_CONTAINER),
         windowId,
     };
 }
@@ -1144,50 +1143,134 @@ function isCatchedUrl(url, catchTabRules) {
         });
 }
 
-// the containers that are gone leave the groups; gives the groups it changed
-export function normalizeContainersInGroups(groups) {
-    const allContainers = Containers.query({defaultContainer: true, temporaryContainer: true});
-    const changedGroups = [];
+// a group or the default group (docs/DESIGN-GROUPS.md §8). replaceCookieStoreIdFunc(cookieStoreId, isTabCookieStoreId);
+// null - a key of the group or a tab loses the container. Gives whether the group changed
+export function replaceContainerIds(group, replaceCookieStoreIdFunc) {
+    let isGroupChanged = false;
 
-    for (const group of groups) {
-        const oldNewTabContainer = group.newTabContainer;
-        const oldCatchTabContainersLength = group.catchTabContainers.length;
-        const oldExcludeContainersForReOpenLength = group.excludeContainersForReOpen.length;
+    function getNewCookieStoreId(cookieStoreId, isTabCookieStoreId = false) {
+        const newCookieStoreId = replaceCookieStoreIdFunc(cookieStoreId, isTabCookieStoreId);
+        isGroupChanged ||= newCookieStoreId !== cookieStoreId;
+        return newCookieStoreId;
+    }
 
-        group.newTabContainer = Containers.get(group.newTabContainer)?.cookieStoreId ?? Containers.DEFAULT.cookieStoreId;
-        group.catchTabContainers = group.catchTabContainers.filter(cookieStoreId => allContainers[cookieStoreId]);
-        group.excludeContainersForReOpen = group.excludeContainersForReOpen.filter(cookieStoreId => allContainers[cookieStoreId]);
+    if (group.newTabContainer) {
+        group.newTabContainer = getNewCookieStoreId(group.newTabContainer) ?? DEFAULT_NEW_TAB_CONTAINER;
+    }
 
-        if (
-            oldNewTabContainer !== group.newTabContainer ||
-            oldCatchTabContainersLength !== group.catchTabContainers.length ||
-            oldExcludeContainersForReOpenLength !== group.excludeContainersForReOpen.length
-        ) {
-            changedGroups.push(group);
+    for (const key of ['catchTabContainers', 'excludeContainersForReOpen']) {
+        if (group[key]) {
+            group[key] = group[key].map(cookieStoreId => getNewCookieStoreId(cookieStoreId)).filter(Boolean);
         }
-    };
+    }
 
-    return changedGroups;
+    // after the keys of the group: they decide the container of a tab
+    if (group.tabs) {
+        for (const tab of group.tabs) {
+            if (tab.cookieStoreId) {
+                const cookieStoreId = getNewCookieStoreId(tab.cookieStoreId, true);
+
+                if (cookieStoreId) {
+                    tab.cookieStoreId = cookieStoreId;
+                } else {
+                    delete tab.cookieStoreId;
+                }
+            }
+        }
+    }
+
+    return isGroupChanged;
 }
 
-// the same for the default group, a setting (docs/DESIGN-SETTINGS.md §6)
-export async function normalizeContainersInDefaultGroup() {
-    const {defaultGroup, defaultCleanGroup, defaultGroupProps} = getDefaults();
+// gives whether the group changed (docs/DESIGN-GROUPS.md §8)
+export function replaceGoneContainers(group) {
+    const isGroupChanged = replaceContainerIds(group, (cookieStoreId, isTabCookieStoreId) => {
+        if (Containers.get(cookieStoreId)) {
+            return cookieStoreId;
+        }
 
-    if (!normalizeContainersInGroups([defaultGroup]).length) {
-        return;
-    }
+        if (!isTabCookieStoreId) {
+            return null;
+        }
 
-    // the setting holds only the keys that differ from a clean group
-    for (const key of ['newTabContainer', 'catchTabContainers', 'excludeContainersForReOpen']) {
-        if (String(defaultGroup[key]) === String(defaultCleanGroup[key])) {
-            delete defaultGroupProps[key];
-        } else {
-            defaultGroupProps[key] = defaultGroup[key];
+        const newCookieStoreId = Tabs.getContainerToOpenIn({cookieStoreId}, group);
+
+        return Containers.isDefault(newCookieStoreId) ? null : newCookieStoreId;
+    });
+
+    return isGroupChanged;
+}
+
+// the same for the value of the default group setting (docs/DESIGN-SETTINGS.md §6)
+export function replaceGoneContainersInDefaultGroup(defaultGroupProps) {
+    const isChanged = replaceGoneContainers(defaultGroupProps);
+
+    if (isChanged) {
+        const defaultCleanGroup = create(undefined, undefined, {});
+
+        // the setting holds only the keys that differ from a clean group
+        for (const key of ['newTabContainer', 'catchTabContainers', 'excludeContainersForReOpen']) {
+            if (String(defaultGroupProps[key]) === String(defaultCleanGroup[key])) {
+                delete defaultGroupProps[key];
+            }
         }
     }
 
-    await Settings.save({defaultGroupProps});
+    return isChanged;
+}
+
+// the groups and the default group in the storage (docs/DESIGN-GROUPS.md §8)
+export async function replaceGoneContainersInStorage() {
+    using log = logger.start(replaceGoneContainersInStorage);
+
+    using turn = await writeQueue.wait('replace-gone-containers');
+
+    // without the tabs of the browser: only the archived groups have theirs here
+    const {groups} = await load();
+    const changedGroups = groups.filter(group => replaceGoneContainers(group));
+
+    if (changedGroups.length) {
+        await save.call(turn, groups);
+
+        for (const group of changedGroups) {
+            sendUpdatedContainers(group);
+
+            if (group.isArchive) {
+                Tabs.sendUpdatedGroup(group.id);
+            }
+
+            await redraw(group, log);
+        }
+    }
+
+    // read right before its write (docs/DESIGN-SETTINGS.md §6)
+    const defaultGroupProps = Settings.copy('defaultGroupProps');
+
+    if (replaceGoneContainersInDefaultGroup(defaultGroupProps)) {
+        await Settings.save({defaultGroupProps});
+    }
+
+    return {groups};
+}
+
+async function redrawGroupsOfContainer(cookieStoreId) {
+    using log = logger.start(redrawGroupsOfContainer, cookieStoreId);
+
+    using turn = await writeQueue.wait('redraw-groups-of-container');
+
+    const {groups} = await load();
+
+    for (const group of groups) {
+        if (group.newTabContainer === cookieStoreId) {
+            await redraw(group, log);
+        }
+    }
+}
+
+// the button and the menus show the title of a group
+async function redraw(group, log) {
+    await Browser.actionGroup(group);
+    await MenusMain.updateGroup(group).catch(log.catchSilent('cant update menus'));
 }
 
 export function getCatchedForTab(notArchivedGroups, currentGroup, {cookieStoreId, url}) {
@@ -1232,7 +1315,7 @@ export function isNeedBlockBeforeRequest(groups) {
             return true;
         }
 
-        return newTabContainer !== Constants.DEFAULT_COOKIE_STORE_ID;
+        return newTabContainer !== DEFAULT_NEW_TAB_CONTAINER;
     });
 }
 
@@ -1350,8 +1433,12 @@ export function getTitle({id, title, isArchive, isSticky, tabs, iconViewType, ne
         beforeTitle.push(Constants.STICKY_SYMBOL);
     }
 
-    if (withContainer && newTabContainer !== Constants.DEFAULT_COOKIE_STORE_ID) {
-        beforeTitle.push('[' + Containers.get(newTabContainer).name + ']');
+    if (withContainer) {
+        const container = Containers.get(newTabContainer, DEFAULT_NEW_TAB_CONTAINER);
+
+        if (container.cookieStoreId !== DEFAULT_NEW_TAB_CONTAINER) {
+            beforeTitle.push('[' + container.name + ']');
+        }
     }
 
     if (withActiveGroup) {

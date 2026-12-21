@@ -150,6 +150,10 @@ cloud meanwhile — the sync memory tells "I switched it" from "another device s
   without the focus too (BEHAVIOR-CREATE-TABS.md §58), so a trust cloud uploads it as new even
   after a removal on another device. To drop it from the cloud: close it locally and sync at once
   — the other device has nothing left to remove.
+- **Containers that look the same are one container.** To the sync a container is its name, color
+  and icon. Two containers of a device that share all three are one: after a sync a group, the
+  default group or a tab of an archived group that named one of them may name the other, with its
+  own cookies. This is deliberate and no bug: the user cannot tell such containers apart either.
 
 ## 6. Data format
 
@@ -219,7 +223,11 @@ trigger ──▶ cloudSync ──▶ Cloud.synchronization ──▶ the events
      key of the data of the cloud, `CLOUD_DATA_KEYS`; in a migrated gist `version`, the groups and
      the default group — a setting its format did not know is no damage;
   4. the stubs go back, each in its place among the groups;
-  5. the containers of both sides get their common names.
+  5. the containers of both sides get mapped ids (`mapContainers`): the containers with the same
+     name, color and icon get one on both sides, `mapped-container-N`, in place of their ids. A
+     mapped id holds no text of the user: the merge hands the groups and the tabs to code that
+     reads the value as the id of a container (`Tabs.prepareForSave`), and a name of the user
+     could read there as the default container.
 
   Then the merge goes subject by subject, one function for each: the settings, the default group,
   the groups, the containers. What the format of an older gist did not know, a subject takes from
@@ -233,7 +241,7 @@ trigger ──▶ cloudSync ──▶ Cloud.synchronization ──▶ the events
     same id, and a group the local data has not takes it as a new local group gets it, with the
     local default group.
 
-  A key of a group may hold the id of a container, so all of it goes after the common names. Only
+  A key of a group may hold the id of a container, so all of it goes after the mapped ids. Only
   the default group asks whether the gist was migrated: a key absent from it in a gist of the
   format of the add-on says "at its default". A setting and a key of a group are told by their
   absence alone: a gist of the format of the add-on without a setting never gets to the merge

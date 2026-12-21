@@ -4,9 +4,11 @@
 // into the storage and by whom, what the subscribers of the settings and of the groups were told, whether the sync
 // uploaded and which keys of the data the cloud holds after it. Of the merge of the groups one thing is checked: a key
 // of a group and of the default group an older cloud did not hold; of the merge of the tabs, whether the list of the
-// tabs of a group changed. The merge of the containers is not checked, only that the first gist describes the
-// containers of the default group.
-// A test that stands on no scenario says what happens, in lower case; most of them are the last group.
+// tabs of a group changed. Of the merge of the containers three things are checked: the first gist describes the
+// containers of the default group, a tab keeps a container that has `default` in its name, and a container the device
+// lacks is created and stays described in the cloud.
+// A test that stands on no scenario says what happens, in lower case; most of them are the group `The inside of the
+// sync`.
 
 import {describe, test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -21,6 +23,8 @@ const ADDON_MAJOR = Number.parseInt(MANIFEST.version, 10);
 
 const GIST_TOKEN = 'the-token-of-the-gist';
 const OLDER_VERSION = '5.3'; // the version of the data of an older major
+
+const groupOf = (groups, groupId) => groups.find(group => group.id === groupId);
 
 // the add-on at work with the sync set up and the options page open, GitHub is the gist of the prop. `runSync` is the call
 // a sync button of the page makes, and gives the result of the sync; `sync` is the same for a sync that must pass. A
@@ -696,8 +700,6 @@ describe('The local-only settings stay local', () => {
 describe('The inside of the sync', () => {
     const SUB_GROUP = {id: 'abcd1234', title: 'Sub', collapsed: false, color: 'blue'};
 
-    const groupOf = (groups, groupId) => groups.find(group => group.id === groupId);
-
     // a sticky group both sides have, and the cloud of the format of the add-on put back after the key `pickKey` names
     // was taken out of the record of that group, as a hand does it. Gives the key and what the next sync left
     async function syncWithErasedKey(t, pickKey, trust) {
@@ -855,4 +857,93 @@ describe('The inside of the sync', () => {
             assert.deepEqual(['githubInvalidGistContent', 'updateAddonToLatestVersion'].filter(key => savedErrors.includes(key)), expectedErrors);
         });
     }
+});
+
+describe('The sync tells a container by its name, color and icon', () => {
+    test('A container the device lacks', async t => {
+        const {profile, background, gist, Cloud, sync} = await startAddon(t);
+        const Groups = await background.import('/js/groups.js');
+        const container = await background.browser.contextualIdentities.create({name: 'From the cloud', icon: 'briefcase', color: 'orange'});
+
+        await profile.settled();
+
+        const {id: groupId} = await Groups.add(undefined, [], 'On both sides');
+
+        await Groups.update(groupId, {newTabContainer: container.cookieStoreId});
+        await sync();
+
+        await background.browser.contextualIdentities.remove(container.cookieStoreId);
+        await profile.settled();
+
+        // a key lost by hand makes that same sync upload
+        const cloudData = gist.read();
+
+        delete groupOf(cloudData.groups, groupId).isSticky;
+        gist.write(cloudData);
+
+        await sync(Cloud.TRUST_CLOUD);
+
+        const createdContainers = (await background.browser.contextualIdentities.query({})).filter(({name}) => name === 'From the cloud');
+        const localGroup = groupOf(profile.snapshot().storage.local.groups, groupId);
+        const {groups, containers} = gist.read();
+        const describedContainer = containers[groupOf(groups, groupId).newTabContainer];
+
+        assert.deepEqual(
+            [createdContainers.map(({cookieStoreId}) => cookieStoreId), [describedContainer.name, describedContainer.color, describedContainer.icon]],
+            [[localGroup.newTabContainer], ['From the cloud', 'orange', 'briefcase']]
+        );
+    });
+
+    // a group with one open tab of a container that has `default` in its name, after its first sync
+    async function syncTabOfDefaultNamedContainer(t) {
+        const addon = await startAddon(t);
+        const {profile, background, sync} = addon;
+        const Groups = await background.import('/js/groups.js');
+        const container = await background.browser.contextualIdentities.create({name: 'my default', icon: 'briefcase', color: 'orange'});
+        const tab = await background.browser.tabs.create({url: 'https://example.com/a', cookieStoreId: container.cookieStoreId, active: false});
+
+        await profile.settled();
+
+        const {id: groupId} = await Groups.add(undefined, [tab.id], 'On both sides');
+
+        await sync();
+
+        return {...addon, container, tab, groupId};
+    }
+
+    test('A container with `default` in its name', async t => {
+        const {gist, groupId} = await syncTabOfDefaultNamedContainer(t);
+        const {groups, containers} = gist.read();
+        const [cloudTab] = groupOf(groups, groupId).tabs;
+
+        assert.equal(containers[cloudTab.cookieStoreId]?.name, 'my default');
+    });
+
+    test('A tab stays in its container through a sync', async t => {
+        const {background, gist, sync, container, tab, groupId} = await syncTabOfDefaultNamedContainer(t);
+        const cloudData = gist.read();
+
+        groupOf(cloudData.groups, groupId).title = 'Renamed on another device';
+        gist.write(cloudData);
+
+        await sync();
+
+        const openTabs = await background.browser.tabs.query({url: 'https://example.com/*'});
+
+        assert.deepEqual(openTabs.map(({id, cookieStoreId}) => ({id, cookieStoreId})), [{id: tab.id, cookieStoreId: container.cookieStoreId}]);
+    });
+
+    test('a tab of a container with `default` in its name, its group archived on another device: the storage holds the tab with its container', async t => {
+        const {profile, gist, sync, container, groupId} = await syncTabOfDefaultNamedContainer(t);
+        const cloudData = gist.read();
+
+        groupOf(cloudData.groups, groupId).isArchive = true;
+        gist.write(cloudData);
+
+        await sync();
+
+        const savedGroup = groupOf(profile.snapshot().storage.local.groups, groupId);
+
+        assert.deepEqual([savedGroup.isArchive, savedGroup.tabs.map(tab => tab.cookieStoreId)], [true, [container.cookieStoreId]]);
+    });
 });

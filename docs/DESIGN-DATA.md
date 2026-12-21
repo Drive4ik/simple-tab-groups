@@ -367,8 +367,8 @@ add-on is refused there, and the page asks to update the add-on. A file without 
 without a list of groups with the tabs of each is refused too, and the page tells that the backup
 is wrong; data of an older format is migrated, and holds after it only what it held, in the names
 of the format of the add-on (§4). The restore dialog then hands the background
-the part the user chose (§8): the groups with `containers` and `pinnedTabs`, the settings, the
-hotkeys.
+the part the user chose (§8): the groups, `pinnedTabs`, the settings, the hotkeys, and
+`containers` with the groups or with the settings.
 
 A picked file may be the file of a gist the user has downloaded. Its stubs, the groups local to
 some device (`DESIGN-CLOUD-UPLOAD.md` §1), are no groups: the page drops them before the
@@ -468,7 +468,8 @@ new and hides which place answers for the shape. There are four entries:
 **The restore dialog** (`manage-addon-backup.vue`) gets the data of a backup and hands on the part
 the user chose (`getData`): `groups` always — the chosen groups, an empty list when none is —, and
 the settings, the hotkeys, `containers` and `pinnedTabs` only when the user took them: their
-presence is the choice. So `restoreBackup` and `mapDefaultContainer` read the groups and the tabs
+presence is the choice. `pinnedTabs` are a choice of their own.
+`containers` go with whatever names a container: the chosen groups, or the settings, which hold the default group. So `restoreBackup` and `mapDefaultContainer` read the groups and the tabs
 of each without asking whether they are there. A setting may be absent from the data of a
 restore, the default group too: `mapDefaultContainer` passes an absent one by. The dialog offers the
 hotkeys whenever the backup holds their list, an empty one too: the user has removed them all, and a
