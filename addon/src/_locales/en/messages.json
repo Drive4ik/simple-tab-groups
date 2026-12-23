@@ -1449,6 +1449,10 @@
         "message": "__MSG_extensionName__ backup file for cloud sync",
         "description": "Simple Tab Groups backup file for cloud sync"
     },
+    "githubNotFound": {
+        "message": "GitHub Gist backup not found",
+        "description": "GitHub Gist backup not found"
+    },
     "githubInvalidGistContent": {
         "message": "GitHub Gist backup has incorrect data",
         "description": "GitHub Gist backup has incorrect data"

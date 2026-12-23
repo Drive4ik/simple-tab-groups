@@ -251,7 +251,7 @@ export default {
         // the saved list is another one: the draft gives way, unless it is saved as that very list
         'options.hotkeys': {
             handler(hotkeys) {
-                if (JSON.stringify(toSavedHotkeys(this.hotkeysDraft)) !== JSON.stringify(hotkeys)) {
+                if (!Utils.isDeepEqual(toSavedHotkeys(this.hotkeysDraft), hotkeys)) {
                     this.hotkeysDraft = Settings.copy('hotkeys');
                 }
             },
@@ -261,7 +261,7 @@ export default {
             handler(hotkeysDraft) {
                 const hotkeys = toSavedHotkeys(hotkeysDraft);
 
-                if (hotkeys && JSON.stringify(hotkeys) !== JSON.stringify(this.options.hotkeys)) {
+                if (hotkeys && !Utils.isDeepEqual(hotkeys, this.options.hotkeys)) {
                     this.optionsSave('hotkeys', hotkeys);
                 }
             },

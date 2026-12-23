@@ -97,8 +97,9 @@ not the content is equal.
 ### Requirement: A skip-equal subscriber gets only real changes
 
 A skip-equal subscriber SHALL be called only when the value of the key really changed. For a scalar, when the new
-value differs from the former one. For an object and an array, when the content differs. The first write of a key
-and its removal are always a change: the key had no value before, or has none after.
+value differs from the former one. For an object and an array, when the content differs: the order of the keys of an
+object is no content. The first write of a key and its removal are always a change: the key had no value before, or
+has none after.
 
 #### Scenario: Every event without skipEqual and with it
 
@@ -121,6 +122,12 @@ and its removal are always a change: the key had no value before, or has none af
 
 - **WHEN** the key `hotkeys` holds an array of two combinations, a subscriber of `changed.hotkeys` is subscribed with
   `skipEqual`, and a new array with the same content is written
+- **THEN** the subscriber is not called
+
+#### Scenario: An object written again with its keys in another order is skipped
+
+- **WHEN** the key `hotkeys` holds an array of two combinations, a subscriber of `changed.hotkeys` is subscribed with
+  `skipEqual`, and an array of the same combinations, the keys of each in another order, is written
 - **THEN** the subscriber is not called
 
 #### Scenario: An object with another content

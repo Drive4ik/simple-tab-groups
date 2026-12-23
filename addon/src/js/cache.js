@@ -271,11 +271,15 @@ export async function removeTabSubGroupId(id) {
 
 // favIconUrl
 export async function setTabFavIcon(id, favIconUrl) {
-    if (favIconUrl?.startsWith('data:')) {
+    if (Utils.isSavableFavIconUrl(favIconUrl)) {
         await setValue(tabs, id, FAVICON_KEY, favIconUrl);
     } else if (getValue(tabs, id, FAVICON_KEY)) {
         await removeTabFavIcon(id);
     }
+}
+
+export function getTabFavIcon(id) {
+    return getValue(tabs, id, FAVICON_KEY);
 }
 
 export async function removeTabFavIcon(id) {

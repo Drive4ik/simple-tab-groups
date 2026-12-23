@@ -1,4 +1,5 @@
 
+import * as Utils from '/js/utils.js';
 import * as Settings from '/js/settings.js';
 
 let colorSchemeMediaListenerAdded = false;
@@ -48,7 +49,7 @@ export default {
                 const shownValue = this.options[key];
                 const savedValue = Settings.get(key);
 
-                if (shownValue === savedValue || JSON.stringify(shownValue) === JSON.stringify(savedValue)) {
+                if (Utils.isDeepEqual(shownValue, savedValue)) {
                     return;
                 }
 

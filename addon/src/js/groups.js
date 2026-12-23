@@ -412,31 +412,8 @@ export function createId() {
 
 export function create(id, title, defaultGroupProps = {}) {
     const group = {
+        ...structuredClone(Constants.NEW_GROUP),
         id,
-        title: null,
-        iconColor: null,
-        iconUrl: null,
-        iconViewType: Constants.DEFAULT_GROUP_ICON_VIEW_TYPE,
-        tabs: [],
-        isArchive: false,
-        discardTabsAfterHide: false,
-        discardExcludeAudioTabs: false,
-        prependTitleToWindow: false,
-        uploadToCloud: true,
-        exportToBookmarks: true,
-        newTabContainer: DEFAULT_NEW_TAB_CONTAINER,
-        ifDifferentContainerReOpen: false,
-        excludeContainersForReOpen: [],
-        isSticky: false,
-        catchTabContainers: [],
-        catchTabRules: '',
-        moveToGroupIfNoneCatchTabRules: null,
-        muteTabsWhenGroupCloseAndRestoreWhenOpen: false,
-        afterAutoMoveShowTab: false,
-        afterAutoMoveShowOnlyActiveTab: false,
-        afterAutoMoveShowNotification: true,
-        subGroups: [],
-
         ...defaultGroupProps,
     };
 
@@ -978,6 +955,15 @@ export async function settleTabs(group, savedTabs, {live, aligned}) {
     return tabs.map(Cache.applyTabSession);
 }
 
+// docs/DESIGN-GROUPS.md §4
+export async function releaseWindow(windowId) {
+    await Cache.removeWindowSession(windowId);
+
+    const unsyncTabs = (await Tabs.query({windowId, hidden: true})).filter(tab => !tab.groupId);
+
+    await showTabs(null, unsyncTabs);
+}
+
 export async function unload(groupId) {
     using operation = Operations.start('unload-group');
 
@@ -1015,11 +1001,7 @@ export async function unload(groupId) {
 
     await Browser.actionLoading();
 
-    await Cache.removeWindowSession(windowId);
-
-    const unsyncTabs = (await Tabs.query({windowId, hidden: true})).filter(tab => !tab.groupId);
-
-    await showTabs(null, unsyncTabs);
+    await releaseWindow(windowId);
 
     // sessions keep the membership of hidden tabs - nothing to save here
     group.tabs = await hideTabs(group, group.tabs, {activateOther: true});
@@ -1058,7 +1040,10 @@ export async function archiveToggle(groupId) {
     {
         using turn = await writeQueue.wait('archive-toggle');
 
-        const loaded = await load(groupId, true);
+        const loaded = await load(groupId, true, {
+            includeFavIconUrl: true,
+            includeThumbnail: true,
+        });
 
         group = loaded.group;
 
@@ -1203,9 +1188,9 @@ export function replaceGoneContainers(group) {
 
 // the same for the value of the default group setting (docs/DESIGN-SETTINGS.md §6)
 export function replaceGoneContainersInDefaultGroup(defaultGroupProps) {
-    const isChanged = replaceGoneContainers(defaultGroupProps);
+    const isDefaultGroupChanged = replaceGoneContainers(defaultGroupProps);
 
-    if (isChanged) {
+    if (isDefaultGroupChanged) {
         const defaultCleanGroup = create(undefined, undefined, {});
 
         // the setting holds only the keys that differ from a clean group
@@ -1216,7 +1201,7 @@ export function replaceGoneContainersInDefaultGroup(defaultGroupProps) {
         }
     }
 
-    return isChanged;
+    return isDefaultGroupChanged;
 }
 
 // the groups and the default group in the storage (docs/DESIGN-GROUPS.md §8)

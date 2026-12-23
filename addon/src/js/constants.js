@@ -149,6 +149,33 @@ export {GROUP_ICON_VIEW_TYPES};
 
 export const DEFAULT_GROUP_ICON_VIEW_TYPE = Object.keys(GROUP_ICON_VIEW_TYPES)[0];
 
+export const NEW_GROUP = Object.freeze({
+    id: null,
+    title: null,
+    iconColor: null,
+    iconUrl: null,
+    iconViewType: DEFAULT_GROUP_ICON_VIEW_TYPE,
+    tabs: [],
+    isArchive: false,
+    discardTabsAfterHide: false,
+    discardExcludeAudioTabs: false,
+    prependTitleToWindow: false,
+    uploadToCloud: true,
+    exportToBookmarks: true,
+    newTabContainer: DEFAULT_COOKIE_STORE_ID,
+    ifDifferentContainerReOpen: false,
+    excludeContainersForReOpen: [],
+    isSticky: false,
+    catchTabContainers: [],
+    catchTabRules: '',
+    moveToGroupIfNoneCatchTabRules: null,
+    muteTabsWhenGroupCloseAndRestoreWhenOpen: false,
+    afterAutoMoveShowTab: false,
+    afterAutoMoveShowOnlyActiveTab: false,
+    afterAutoMoveShowNotification: true,
+    subGroups: [],
+});
+
 export const DEFAULT_BOOKMARKS_PARENTS = Object.freeze([
     'toolbar_____',
     'menu________',
@@ -589,6 +616,9 @@ export const LOCAL_ONLY_OPTION_KEYS = Object.freeze([
 ]);
 
 export const CLOUD_DATA_KEYS = Object.freeze(DATA_KEYS.filter(key => !LOCAL_ONLY_OPTION_KEYS.includes(key)));
+
+// what a gist holds (docs/DESIGN-DATA.md §1)
+export const CLOUD_KEYS = Object.freeze([...CLOUD_DATA_KEYS, 'containers']);
 
 // docs/DESIGN-DATA.md §4
 export const DATA_PLACE = Object.freeze({

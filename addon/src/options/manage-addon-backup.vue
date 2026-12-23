@@ -118,8 +118,7 @@ export default {
                 groups: this.groups,
             };
 
-            // the groups and the default group name the containers
-            if (this.data.containers && (this.getGroups || this.getGeneral)) {
+            if (this.data.containers) {
                 result.containers = this.data.containers;
             }
 

@@ -10,6 +10,7 @@ When each of them comes, without skipEqual and with it, is in the spec `storage`
 
 import Listeners from './listeners.js?storage.local.onChanged={"keepAllPending":true,"sharedArgs":true}';
 import * as Constants from './constants.js';
+import * as Utils from './utils.js';
 import * as StorageUtils from './storage-utils.js';
 import Logger from './logger.js';
 import {createEmitter} from './channel-utils.js';
@@ -140,7 +141,7 @@ function isValueChanged(change) {
         return true;
     }
 
-    return change.oldValue !== change.newValue && JSON.stringify(change.oldValue) !== JSON.stringify(change.newValue);
+    return !Utils.isDeepEqual(change.oldValue, change.newValue);
 }
 
 // a batch event: the subscribers without skipEqual get every key of the write, those with it - the keys that really changed

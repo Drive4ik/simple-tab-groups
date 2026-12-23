@@ -90,6 +90,14 @@ hold them: at the start of the add-on, after a window closes and after the brows
 (the leader of the batch of `windows.onCreated`), one run at a time (`MissedTabs`,
 `DESIGN-QUEUES.md` §2); the tabs of an unloaded group come back hidden.
 
+`Groups.releaseWindow` takes the group off a window and shows the hidden tabs of that window
+without a group: while a group is loaded they are hidden, and with no group in the window nothing
+else would bring them back. `Groups.unload` calls it before it hides the tabs of the group, and
+the cloud sync calls it for a loaded group the cloud archived (`DESIGN-CLOUD-UPLOAD.md` §7). The
+start of the add-on comes to the same state by its own pass over the windows (`initializeGroups`,
+§5). The restore of a closed window whose group is loaded in another window (`runGrandRestore`)
+takes the group off the restored window by itself and does not show such tabs.
+
 ## 5. Start of the add-on
 
 The add-on assumes the browser starts it once the browser itself is fully loaded: the windows,
@@ -118,37 +126,59 @@ Groups and the like). The private mode is not supported on purpose (`"incognito"
 
 `restoreBackup` (`background.js`) materializes the live groups of the backup through
 `Tabs.reconcile`: a saved tab takes a live tab with the same url and container, otherwise it is
-created (`Tabs.createMultiple`, §4). A container that the restored groups, their tabs or the
-restored default group name (§8) and this profile lacks is matched by name, color and icon or
-created (`Containers.findExistOrCreateSimilar`), and the groups, their tabs and the default group
-get the id it has here (`AddonData.replaceContainerIds`), before the tabs are reconciled. The tabs
+created (`Tabs.createMultiple`, §4). A container that the restored groups, their tabs, the restored
+pinned tabs or the restored default group name (§8) and this profile lacks is matched by name,
+color and icon or created (`Containers.findExistOrCreateSimilar`), and all of those get the id it
+has here (`AddonData.replaceContainerIds`), before the tabs are reconciled. That pass walks what the
+restore brings in and nothing else: the groups the profile had name their containers by the ids of
+this profile, and the same id in a backup is another container. The tabs
 of a container the backup does not describe get theirs by the settings of their group, a temporary
 one where the group keeps the container of a tab (§9). The tabs saved in temporary containers
 (`TEMPORARY_CONTAINER`), those among them, share one temporary container created for the restore:
 `reconcile` makes it at the first such tab and gives it to the rest.
 Without clearing, the current groups stay as they are and only
-the tabs of no current group are offered for adoption; with clearing, every tab is free. Then the
+the tabs of no current group are offered for adoption; with clearing, every tab is free.
+
+The pinned tabs of the backup are created after the groups. One the profile has already is not
+created again: a pinned tab with the same address in the same container. For both tabs the
+container is the one the tab would open in (`Tabs.getContainerToOpenIn`, §9), the rule `Tabs.create`
+opens the tab of the backup by: none for the default one, whatever the browser calls it, a
+temporary one for a container that is gone or that the backup does not describe, and every
+temporary container is one. So a backup restored in its own profile, any number of times, adds no
+copy of a pinned tab.
+
+Then the
 add-on reloads, and `initializeGroups` applies the sub-groups of the group loaded in each window
 from the storage (`DESIGN-SUB-GROUPS.md` §6).
 
 ## 8. The containers the data names
 
-The data names a container by its id in three places: the keys of a group (`newTabContainer`,
-`catchTabContainers`, `excludeContainersForReOpen`), the tabs of a group, and the default group,
-which has the same keys and holds only those the user changed. Each module knows its own part:
+The data names a container by its id in four places: the keys of a group (`newTabContainer`,
+`catchTabContainers`, `excludeContainersForReOpen`), the tabs of a group, the default group,
+which has the same keys and holds only those the user changed, and the pinned tabs a backup
+carries (`pinnedTabs`), which are tabs without a group. Each module knows its own part:
 
 - `containers.js` knows the containers of the browser and nothing of the data;
 - `groups.js` knows where a group names a container. `Groups.replaceContainerIds` is the one place
   for it: it walks the keys and the tabs of one group, or the keys of the default group, and asks
   the caller for the id to hold instead of each;
-- `addon-data.js` knows the data as a whole, its groups and its default group
-  (`AddonData.replaceContainerIds`, `getContainerIds`, `mapDefaultContainer`), and walks each of
-  them through the groups module.
+- `addon-data.js` knows the data as a whole, its groups, its default group and the pinned tabs
+  of a backup (`AddonData.replaceContainerIds`, `getContainerIds`,
+  `useBrowserDefaultContainer`), and walks each of them through the groups module: the pinned
+  tabs as a group that has tabs and no keys.
 
 Every pass over the containers of the data goes this way — what goes to a backup and to the cloud,
 the mapped ids of a sync and the way back, the new ids of a restore, the cleaning of the
-containers that are gone — so a place added to `Groups.replaceContainerIds` is added to all of
-them. The entries of the migration do not use it: they are frozen.
+containers that are gone — so a place added to `Groups.replaceContainerIds`, or a part of the data
+added to `AddonData.replaceContainerIds`, is added to all of them. The entries of the migration do
+not use it: they are frozen.
+
+The data with its containers is built by one call, `AddonData.load`: the cleaning and the
+description of the containers go over everything the data names, so nothing that names a container
+is added to the data after it. A backup asks that call for the pinned tabs; a sync does not, and
+the cloud neither holds a pinned tab nor describes a container for one. A key `pinnedTabs`
+somebody wrote into the gist by hand is not of the cloud: it waits aside before the sync walks
+the containers of the gist (`DESIGN-CLOUD-UPLOAD.md` §7).
 
 **An open tab may live in a container that is gone.** The browser lets a tab stay open in a
 container that was removed (`BEHAVIOR-CREATE-TABS.md` §60), through a restart of the browser too
@@ -156,7 +186,9 @@ container that was removed (`BEHAVIOR-CREATE-TABS.md` §60), through a restart o
 such an id, and `Containers.isTemporary` says no: it is not a temporary one. The id does not go into
 the data: wherever the tabs of a group are saved — the archiving of the group, its removal with the
 undo, a backup and a sync (`AddonData.load`) — the group goes through the cleaning below first, so
-no backup and no gist names or describes that container.
+no backup and no gist names or describes that container. The pinned tabs of a backup go through it
+as well. A pinned tab has no group whose settings would decide, so a temporary container stands in
+for the one that is gone (§9).
 
 **A read before the cleaning gives what the cleaning will leave.** A group names a removed container
 until the cleaning has run, a tab of a closed window that waits for a window may name one for long,
@@ -195,7 +227,8 @@ The cleaning is three functions of `groups.js`, each with its own subject:
 - `Groups.replaceGoneContainers` — one group. It changes the object it is handed and tells whether it
   changed it. It is called by the code that is about to save or to open a group that does not come
   clean from the storage: one with open tabs (the archiving, the removal with the undo,
-  `AddonData.load`) or one from outside (the undo of a removal, a restored backup);
+  `AddonData.load`) or one from outside (the undo of a removal, a restored backup).
+  `AddonData.load` hands it the pinned tabs of a backup too, as a group without keys;
 - `Groups.replaceGoneContainersInDefaultGroup` — the value of the default group setting, the same
   way, and a key that is left as a clean group has it leaves the value;
 - `Groups.replaceGoneContainersInStorage` — what the add-on stores, the groups and the default group.

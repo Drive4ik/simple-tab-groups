@@ -2,12 +2,14 @@
 
 What the data of the add-on is and where it lies, what its version says, how a new install gets
 its data, how data of an older format is brought to the format of the add-on, when the start
-refuses the data, what a restore of a backup writes, and where data that enters the add-on is
-checked. The code is `addon/src/js/migration.js`
+refuses the data, what a restore of a backup writes, where data that enters the add-on is
+checked, and in which order its keys stand when it leaves the add-on. The code is
+`addon/src/js/migration.js`
 (the version, the data of a new install, the start, the run of the migration),
-`migrations-main.js` (the entries of the migration), `constants.js` (the keys of the data and the
-values of a new install), `storage.js` (the reads), `addon-data.js`, `sync/cloud/cloud.js` (the
-data of the gist), `groups.js` (the default group under foreign data) and `restoreBackup` of
+`migrations-main.js` (the entries of the migration), `constants.js` (the keys of the data, the
+values of a new install and the keys of a new group), `storage.js` (the reads), `addon-data.js`
+(the data as one object and the order of its keys), `sync/cloud/cloud.js` (the data of the gist),
+`groups.js` (the default group under foreign data) and `restoreBackup` and `createBackup` of
 `background.js`. What all of it promises, scenario by
 scenario, is the spec `addon-data`, and for the gist the spec `cloud-sync`; the settings
 themselves are `DESIGN-SETTINGS.md`, the browser facts are `BEHAVIOR-LIFECYCLE.md` §3 and
@@ -26,8 +28,10 @@ keys is `DATA_KEYS`. It lies in three places, and a place may carry more than th
   backup is saved, with the folders of the user in its path, when the sync runs and where its own
   options lie. Each device keeps them its own: they neither go to the cloud nor come from it. The
   keys of the data in the cloud are `CLOUD_DATA_KEYS`. It carries `containers` as well: the
-  containers the groups, their tabs and the default group use.
-- **A backup file.** It carries `containers` and `pinnedTabs` as well.
+  containers the groups, their tabs and the default group use, an empty object when they use
+  none. The two together are what a gist holds, `CLOUD_KEYS`.
+- **A backup file.** It carries `pinnedTabs`, the pinned tabs of the browser, and `containers` as
+  well: here the containers of the pinned tabs are described too (`DESIGN-GROUPS.md` §8).
 
 The storage keeps the groups without the tabs of the groups that are not archived: those tabs
 live in the browser. The cloud and a backup carry every group with its tabs; the cloud holds a
@@ -54,10 +58,12 @@ So the code finds every key it expects, and the start makes sure of it (§5).
 wait aside while the data is brought to the shape of the add-on: they are no groups, and an entry
 gets the groups with tabs alone. The migration (§4) converts what the gist holds and gives it no
 key. Then the keys of its format must be there: in a gist of the format of the add-on every key of
-`CLOUD_DATA_KEYS`, in a gist of an older format `version`, the groups and the default group. A
+`CLOUD_KEYS`, in a gist of an older format `version`, the groups, the default group and
+`containers`. A
 gist that lacks one was edited by hand: the sync stops on it without writing anything, and no
 default fills the absent key in. A setting is not asked of a gist of an older format: its format
-may not have known it. The stubs go back in their places, and the merge goes subject by subject:
+may not have known it. A key that is not of the cloud waits aside until the merge is over (below).
+The stubs go back in their places, and the merge goes subject by subject:
 the settings, then the default group, then the groups. Each takes from the local data what the
 format of an older gist did not know (§4), before it compares. A gist that was migrated is uploaded by
 that same sync. So the cloud is read, migrated and saved as the storage is at the start.
@@ -65,7 +71,10 @@ that same sync. So the cloud is read, migrated and saved as the storage is at th
 **The local-only settings never get into the gist.** The first gist is made of the keys of
 `CLOUD_DATA_KEYS` and of `containers`, an entry gives the gist no key, and the merge walks the
 settings of the cloud alone. So the sync has nothing to take out of the gist. A local-only
-setting somebody wrote into the gist by hand is not read and stays there. A setting that becomes
+setting somebody wrote into the gist by hand is not read and stays there, and so does any other
+key the cloud does not have: once the keys of the format are checked, such keys wait aside, the
+merge and the code it calls hold the keys of `CLOUD_KEYS` alone, and the
+keys go back as they were before an upload (`DESIGN-CLOUD-UPLOAD.md` §7). A setting that becomes
 local-only at a later major is retired from the data of the gist by the entry of that major,
 which sees that the place is the cloud.
 
@@ -368,7 +377,7 @@ without a list of groups with the tabs of each is refused too, and the page tell
 is wrong; data of an older format is migrated, and holds after it only what it held, in the names
 of the format of the add-on (§4). The restore dialog then hands the background
 the part the user chose (§8): the groups, `pinnedTabs`, the settings, the hotkeys, and
-`containers` with the groups or with the settings.
+`containers` whenever the file has them.
 
 A picked file may be the file of a gist the user has downloaded. Its stubs, the groups local to
 some device (`DESIGN-CLOUD-UPLOAD.md` §1), are no groups: the page drops them before the
@@ -379,7 +388,8 @@ they hold their values of a new install.
 `restoreBackup` trusts the shape of what the dialog hands it (§8). It creates the containers and
 the tabs in the browser, and of what it was handed it writes into the storage the groups and the
 keys of the settings, and no other key, whatever the file holds. A container of the backup that got
-another id here is renamed in the groups and in the default group alike. Before it starts, the background
+another id here is renamed in the restored groups, in the default group and in the pinned tabs
+alike (`DESIGN-GROUPS.md` §7). Before it starts, the background
 stops hearing the storage, and at its end the add-on reloads (`DESIGN-SETTINGS.md` §2).
 
 - **Without the clearing** it writes the groups — those of the add-on, then the restored ones —
@@ -453,7 +463,8 @@ new and hides which place answers for the shape. There are four entries:
   migration takes the data as the data of the storage, and the completeness is checked (§4, §5).
   From there on the data is whole: every key of `DATA_KEYS`.
 - **The gist**, `syncData` of the sync: the stubs wait aside, the migration takes the data as the
-  data of the cloud, and the keys of the format of the gist are checked (§1). From there on a gist
+  data of the cloud, the keys of the format of the gist are checked, and the keys that are not of
+  the cloud wait aside (§1). From there on the data holds the keys of the cloud alone, a gist
   of the format of the add-on is whole, and a gist of an older format lacks only what its format
   did not know, which the merge takes from the local data (§4). Its `groups` are groups with tabs and
   stubs. A stub is a lawful record of the cloud, so the merge reads the tabs of a group of the
@@ -467,10 +478,87 @@ new and hides which place answers for the shape. There are four entries:
 
 **The restore dialog** (`manage-addon-backup.vue`) gets the data of a backup and hands on the part
 the user chose (`getData`): `groups` always — the chosen groups, an empty list when none is —, and
-the settings, the hotkeys, `containers` and `pinnedTabs` only when the user took them: their
-presence is the choice. `pinnedTabs` are a choice of their own.
-`containers` go with whatever names a container: the chosen groups, or the settings, which hold the default group. So `restoreBackup` and `mapDefaultContainer` read the groups and the tabs
-of each without asking whether they are there. A setting may be absent from the data of a
-restore, the default group too: `mapDefaultContainer` passes an absent one by. The dialog offers the
+the settings, the hotkeys and `pinnedTabs` only when the user took them: their presence is the
+choice. `pinnedTabs` are a choice of their own. So `restoreBackup` and
+`useBrowserDefaultContainer` read the groups and the tabs of each without asking whether they are
+there. A setting may be absent from the data of a restore, the default group too, and so may the
+pinned tabs: `useBrowserDefaultContainer` passes an absent one by. `containers` go whenever the
+file has them: the dialog does not know who names a container. The restore does, and it makes
+only the containers the chosen part names (`DESIGN-GROUPS.md` §7). The dialog offers the
 hotkeys whenever the backup holds their list, an empty one too: the user has removed them all, and a
 restore with the clearing must not bring back those of a new install.
+
+## 9. The order of the keys of the data that leaves the add-on
+
+The data leaves the add-on two ways: into the gist and into a backup file, saved into the
+downloads or handed to the host. On both its keys stand in one order (`addon-data.js`). So the
+same data gives the same text, whichever device wrote it and in whatever order its storage keeps
+the keys, but for what is not sorted (below): a backup file and the difference of two revisions
+of the gist read well, and a key that stands out of its place gets into it at the first upload or
+backup.
+
+The order is a property of that text and no part of the data. The sync does not tell data apart
+by the order of its keys: its merge compares values by their content (`DESIGN-CLOUD-UPLOAD.md`
+§7). So the order is set by the one who hands the data out, and by nobody else: the merge cannot
+break because of it, and it cannot break the merge.
+
+**Four lists:**
+
+- the data: `DATA_KEYS` — `version`, `groups`, then the settings as a new install has them — and
+  `containers` after them;
+- a group and the default group: the keys of `NEW_GROUP` of `constants.js`, the object
+  `Groups.create` starts a group from. The list is the code itself: a new key of a group has one
+  place;
+- a saved tab: a list of `addon-data.js`, the keys in the order `Tabs.prepareForSaveTab` sets
+  them — `url`, `title`, `cookieStoreId`, `groupId`, `subGroupId`, `favIconUrl`, `thumbnail`,
+  `lastAccessed`, `openerOffset`;
+- an item of `hotkeys`: the keys of the first hotkey of the defaults, `DEFAULT_OPTIONS` of
+  `constants.js` — `value`, `action`, `groupId`. The list is the code itself here too. The order
+  of these keys differs in the storage for real: a new install and the options page give
+  `value`, `action`, `groupId`, and the migration entry "6" removes the keys of the older format
+  and writes `value` last, so data that came from 5.x holds hotkeys in both orders.
+
+The value of `browserSettings` has no list: nobody cares for the order of its keys, and they
+stand by their names.
+
+A key no list knows stays and stands after the known ones, by its name: `pinnedTabs` of a backup,
+a key somebody wrote into the gist by hand. Nothing is dropped and no key is refused: the gist is
+foreign data, and what the user put there is the user's.
+
+The list of a saved tab lies apart from the code that saves a tab: the keys of a tab are set by
+conditions, and no object holds them all. So a new key of a saved tab goes into both places. A
+key that is missing from the list still stands the same on every device, after the known ones. A
+test guards the list (`addon/test/addon-data.test.js`): a frozen tab the add-on saves with every
+key must pass without a write. The tab is saved from a source that has a value for any key, so a
+key moved or added in `Tabs.prepareForSaveTab` and not in the list fails there.
+
+**One function** sorts, `AddonData.sortKeys`: the keys of the data, of the default group, of
+`browserSettings`, of each item of `hotkeys`, of each group and of each tab of a group, in place,
+and it gives the same object back. It lives in `addon-data.js`, the module that holds the data of
+the add-on as one object and the passes over it: a backup and a sync both start there, and they
+are the two that sort. A stub of the gist (`DESIGN-CLOUD-UPLOAD.md` §1) is sorted as a group
+without tabs. An object whose keys stand in the order already is only read. The function takes
+data whose tabs are saved (`Tabs.prepareForSave`): on the data as `AddonData.load` gives it, it
+would move the keys of every live tab. It is called in two places:
+
+- at the end of `syncData`, over the data of the cloud, with no condition. Whether the gist is
+  uploaded is settled later and not there alone: for the first gist and for a restore of a
+  revision the caller decides it after the merge. So `syncData` gives the data of the cloud in
+  the order always, and whatever a sync uploads is in the order, under any trust, the first gist
+  and a migrated one too;
+- in `createBackup`, once, when the pinned tabs are in the data and the tabs of the groups are
+  prepared for the save: a manual backup, an auto backup into the downloads and an auto backup
+  through the host get the same object. The host writes its own `id` after the keys it got.
+
+**What is not sorted:**
+
+- the storage. Nothing depends on the order of its keys, so the creation of a group, the writes
+  of the groups and of the settings and the migration know nothing of the order, and a group that
+  came from older data or from the gist lies there as it came;
+- the local side of a sync: it goes into the storage and into the browser, not out;
+- a sub-group and a value of `containers`. Their keys stand in one order without a sort: the
+  add-on builds a sub-group in two places, one function of `sub-groups.js` and the migration
+  entry "6", and in both as `id`, `title`, `collapsed`, `color`, and everything else only copies
+  it; a value of `containers` is a copy of the object of the browser. Only a gist
+  edited by hand holds another order, and then the object stands as the device that uploaded
+  holds it. A comparison by content does not see that.

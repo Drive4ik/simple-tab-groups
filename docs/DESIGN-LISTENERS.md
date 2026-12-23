@@ -163,9 +163,10 @@ for them the same way.
 ## 4. The modules shared with the plugins, the universal modules
 
 `plugins/modules/` holds the copies of the modules the plugins share with the add-on:
-`constants.js`, `lang.js`, `listeners.js`, `module-runner.js`, `notification.js`, `downloads.js`.
-`plugins/modules/utils.js` is a module of the plugins' own that only shares its name with the
-add-on's `utils.js`: that one is not shared and is changed freely.
+`lang.js`, `listeners.js`, `module-runner.js`, `notification.js`, `downloads.js`.
+`plugins/modules/constants.js` and `plugins/modules/utils.js` are modules of the plugins' own that
+only share their names with the add-on's `constants.js` and `utils.js`: those two are not shared
+and are changed freely.
 
 - The developer copies a module there by hand from `addon/src/js/` once it is ready, and
   `plugins/modules/copy-modules.bat` spreads the copies into every plugin (`xcopy /U`: only the

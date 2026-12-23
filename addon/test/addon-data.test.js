@@ -1,7 +1,8 @@
 // The spec `addon-data`: what the data of the add-on consists of, who creates it, how the data of an older format is
-// brought to the format of the add-on, and what a restore of a backup writes. A test is named by its scenario; the
-// scenario with the table has a test per row of the table; a test that stands on no scenario says what happens, in
-// lower case, and most of them are the last groups.
+// brought to the format of the add-on, what a restore of a backup writes, in which order a backup holds its keys, and
+// which containers a backup and a restore carry for the pinned tabs.
+// A test is named by its scenario; the scenario with the table has a test per row of the table; a test that stands on
+// no scenario says what happens, in lower case, and most of them are the last groups.
 
 import {describe, test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -11,6 +12,7 @@ import {launch} from '../../browser-stub/browser-stub.js?addonRoot=../addon/src/
 import {loadFreshData} from './fresh-data-prop.js';
 import {serveGithubGist} from './github-gist-prop.js';
 import {OLD_VERSIONS, loadOldData, loadSettingsNotHeld} from './old-data-prop.js';
+import {loadNewGroup} from './migration-entries-prop.js';
 
 const MANIFEST = JSON.parse(readFileSync(new URL('../src/manifest.json', import.meta.url), 'utf8'));
 const MESSAGES = JSON.parse(readFileSync(new URL('../src/_locales/en/messages.json', import.meta.url), 'utf8'));
@@ -18,6 +20,10 @@ const ADDON_MAJOR = Number.parseInt(MANIFEST.version, 10);
 
 const OPTIONS_PAGE = '/options/options.html';
 const GIST_TOKEN = 'the-token-of-the-gist';
+const TAB_KEYS = ['url', 'title', 'cookieStoreId', 'groupId', 'subGroupId', 'favIconUrl', 'thumbnail', 'lastAccessed', 'openerOffset'];
+const ICON = 'data:image/png;base64,AAAA';
+
+const reversed = object => Object.fromEntries(Object.entries(object).reverse());
 
 // the background of the add-on, loaded and through with its start: the start has passed or has stopped
 async function startBackground(profile) {
@@ -550,6 +556,55 @@ describe('The inside of a restore', () => {
     }
 });
 
+const WORK = {name: 'Work', icon: 'briefcase', color: 'orange'};
+const PERSONAL = {name: 'Personal', icon: 'fingerprint', color: 'blue'};
+const PINNED_URL = 'https://example.com/pinned';
+const ID_IN_BACKUP = 'firefox-container-99';
+
+// a restore reloads the add-on, which closes the page and the background: `startAgain` opens them anew
+async function startAddonWithPinnedTabs(t, containers = [], stored = {}) {
+    const profile = launch(t, {containers, storage: {local: {...await loadFreshData(t), ...stored}}});
+
+    async function start() {
+        const page = profile.addon.open(OPTIONS_PAGE); // before the start: the add-on meets its tab as it reads the tabs
+        const background = await startBackground(profile);
+        const {postMessage, sendMessageModule} = (await page.import('/js/messages.js')).connectToBackground('addon-data.test', []);
+        const containerIds = (await background.browser.contextualIdentities.query({})).map(container => container.cookieStoreId);
+
+        async function pin(url, cookieStoreId) {
+            const tab = await background.browser.tabs.create({url, pinned: true, active: false, ...cookieStoreId && {cookieStoreId}});
+
+            await profile.settled();
+
+            return tab;
+        }
+
+        async function saveBackup() {
+            postMessage('create-backup', {includeFavIconUrl: false, includeThumbnail: false}); // no answer is waited for: it comes after the Save As dialog
+            await profile.settled();
+            profile.user.answerSaveAs(true);
+            await profile.settled();
+
+            return JSON.parse(await Array.from(profile.downloadedFiles.values()).at(-1).text());
+        }
+
+        async function restoreBackup(backup) {
+            const reloadsBefore = profile.calls('runtime.reload').length;
+
+            sendMessageModule('BG.restoreBackup', structuredClone(backup), false); // no answer comes: the add-on reloads
+            await profile.settled();
+
+            assert.equal(profile.calls('runtime.reload').length, reloadsBefore + 1);
+        }
+
+        return {background, containerIds, pin, saveBackup, restoreBackup};
+    }
+
+    const pinnedTabs = () => profile.snapshot().windows.flatMap(win => win.tabs).filter(tab => tab.pinned);
+
+    return {profile, pinnedTabs, startAgain: start, ...await start()};
+}
+
 describe('A restore makes the containers the restored data names', () => {
     test('A backup describes containers no tab is in', async t => {
         const {profile, restoreBackup} = await startAddonWithOptionsPage(t);
@@ -591,6 +646,168 @@ describe('A restore makes the containers the restored data names', () => {
         const containers = await profile.addon.background().browser.contextualIdentities.query({}); // the one before the reload is closed
 
         assert.deepEqual(containers.map(container => [container.name, container.cookieStoreId]), [['Of the default group', defaultGroupProps.newTabContainer]]);
+    });
+
+    test('The pinned tabs of a backup are restored alone', async t => {
+        const {profile, restoreBackup, pinnedTabs} = await startAddonWithPinnedTabs(t);
+
+        await restoreBackup({
+            groups: [],
+            containers: {[ID_IN_BACKUP]: {...WORK, cookieStoreId: ID_IN_BACKUP}},
+            pinnedTabs: [{url: PINNED_URL, title: 'Pinned', cookieStoreId: ID_IN_BACKUP}],
+        });
+
+        const [pinnedTab] = pinnedTabs();
+
+        assert.equal(pinnedTab.url, PINNED_URL);
+        assert.deepEqual(profile.snapshot().containers.map(container => [container.name, container.cookieStoreId]), [['Work', pinnedTab.cookieStoreId]]);
+    });
+
+    test('A pinned tab of a container the profile has by another id', async t => {
+        const {profile, restoreBackup, pinnedTabs, containerIds: [idHere]} = await startAddonWithPinnedTabs(t, [WORK]);
+
+        await restoreBackup({
+            groups: [],
+            containers: {[ID_IN_BACKUP]: {...WORK, cookieStoreId: ID_IN_BACKUP}},
+            pinnedTabs: [{url: PINNED_URL, title: 'Pinned', cookieStoreId: ID_IN_BACKUP}],
+        });
+
+        assert.notEqual(idHere, ID_IN_BACKUP);
+        assert.deepEqual(pinnedTabs().map(tab => [tab.url, tab.cookieStoreId]), [[PINNED_URL, idHere]]);
+        assert.deepEqual(profile.snapshot().containers.map(container => container.name), ['Work']);
+    });
+
+    test('A pinned tab of a container the backup does not describe', async t => {
+        const {profile, restoreBackup, pinnedTabs} = await startAddonWithPinnedTabs(t);
+        const {temporaryContainerTitle} = await loadFreshData(t);
+
+        await restoreBackup({groups: [], pinnedTabs: [{url: PINNED_URL, title: 'Pinned', cookieStoreId: ID_IN_BACKUP}]});
+
+        const [pinnedTab] = pinnedTabs();
+        const [container] = profile.snapshot().containers;
+
+        assert.equal(pinnedTab.url, PINNED_URL);
+        assert.equal(pinnedTab.cookieStoreId, container.cookieStoreId);
+        assert.equal(container.name.startsWith(temporaryContainerTitle), true, container.name);
+    });
+});
+
+describe('A backup carries the containers of its pinned tabs', () => {
+    test('A pinned tab in a container no group names', async t => {
+        const {pin, saveBackup, containerIds: [workId]} = await startAddonWithPinnedTabs(t, [WORK]);
+
+        await pin(PINNED_URL, workId);
+
+        const backup = await saveBackup();
+
+        assert.deepEqual(backup.pinnedTabs.map(tab => [tab.url, tab.cookieStoreId]), [[PINNED_URL, workId]]);
+        assert.deepEqual(Object.entries(backup.containers).map(([cookieStoreId, container]) => [cookieStoreId, container.name]), [[workId, 'Work']]);
+    });
+
+    test('A pinned tab of a container that is gone', async t => {
+        const {profile, background, pin, saveBackup, containerIds: [goneId]} = await startAddonWithPinnedTabs(t, [WORK]);
+        const Constants = await background.import('/js/constants.js');
+        const pinnedTab = await pin(PINNED_URL, goneId);
+
+        await background.browser.contextualIdentities.remove(goneId);
+        await profile.settled();
+
+        const backup = await saveBackup();
+
+        assert.deepEqual(backup.pinnedTabs.map(tab => [tab.url, tab.cookieStoreId]), [[PINNED_URL, Constants.TEMPORARY_CONTAINER]]);
+        assert.deepEqual(backup.containers, {});
+        assert.equal((await background.browser.tabs.get(pinnedTab.id)).cookieStoreId, goneId);
+    });
+
+    test('A sync with a pinned tab in a container', async t => {
+        const {profile, background, pin, containerIds: [workId]} = await startAddonWithPinnedTabs(t, [WORK], {
+            syncOptionsLocation: 'local',
+            githubGistToken: GIST_TOKEN,
+        });
+        const Constants = await background.import('/js/constants.js');
+        const Cloud = await background.import('/js/sync/cloud/cloud.js?can-do-synchronization');
+        const gist = serveGithubGist(profile, {fileName: Constants.DEFAULT_SYNC_OPTIONS.githubGistFileName, token: GIST_TOKEN});
+
+        await pin(PINNED_URL, workId);
+
+        const syncResult = await Cloud.synchronization();
+
+        assert.equal(syncResult.ok, true, syncResult.error?.message);
+
+        const cloud = gist.read();
+
+        assert.equal(Object.hasOwn(cloud, 'pinnedTabs'), false);
+        assert.deepEqual(cloud.containers, {});
+    });
+});
+
+describe('A restore opens the pinned tabs the profile has not', () => {
+    const onlyPinnedTabsOf = ({containers, pinnedTabs}) => ({groups: [], containers, pinnedTabs});
+
+    test('The same address in another container', async t => {
+        const {profile, background, pin, saveBackup, restoreBackup, pinnedTabs, containerIds: [workId, personalId]} = await startAddonWithPinnedTabs(t, [WORK, PERSONAL]);
+
+        await pin(PINNED_URL, workId);
+
+        const tabInPersonal = await pin(PINNED_URL, personalId);
+        const backup = await saveBackup();
+
+        await background.browser.tabs.remove(tabInPersonal.id);
+        await profile.settled();
+
+        await restoreBackup(onlyPinnedTabsOf(backup));
+
+        assert.deepEqual(pinnedTabs().map(tab => [tab.url, tab.cookieStoreId]).toSorted(), [[PINNED_URL, workId], [PINNED_URL, personalId]].toSorted());
+    });
+
+    test('A pinned tab the profile has already', async t => {
+        const {profile, background, pin, saveBackup, restoreBackup, pinnedTabs} = await startAddonWithPinnedTabs(t);
+        const Constants = await background.import('/js/constants.js');
+        const Tabs = await background.import('/js/tabs.js');
+
+        await pin(PINNED_URL);
+        await Tabs.create({url: 'https://example.com/pinned-in-temporary', pinned: true, cookieStoreId: Constants.TEMPORARY_CONTAINER});
+        await profile.settled();
+
+        const backup = await saveBackup();
+        const pinnedTabsBefore = pinnedTabs();
+
+        assert.deepEqual(backup.pinnedTabs.map(tab => tab.cookieStoreId), [undefined, Constants.TEMPORARY_CONTAINER]);
+
+        await restoreBackup(onlyPinnedTabsOf(backup));
+
+        assert.deepEqual(pinnedTabs().map(tab => tab.id), pinnedTabsBefore.map(tab => tab.id));
+    });
+
+    test('A pinned tab open in a container that is gone', async t => {
+        const {profile, background, pin, saveBackup, restoreBackup, pinnedTabs, containerIds: [goneId]} = await startAddonWithPinnedTabs(t, [WORK]);
+        const pinnedTab = await pin(PINNED_URL, goneId);
+
+        await background.browser.contextualIdentities.remove(goneId);
+        await profile.settled();
+
+        const backup = await saveBackup();
+
+        await restoreBackup(onlyPinnedTabsOf(backup));
+
+        assert.deepEqual(pinnedTabs().map(tab => tab.id), [pinnedTab.id]);
+    });
+
+    test('A backup that does not describe a container, restored twice', async t => {
+        const {profile, restoreBackup, startAgain, pinnedTabs} = await startAddonWithPinnedTabs(t);
+        const {temporaryContainerTitle} = await loadFreshData(t);
+        const backup = {groups: [], pinnedTabs: [{url: PINNED_URL, title: 'Pinned', cookieStoreId: ID_IN_BACKUP}]};
+
+        await restoreBackup(backup);
+
+        const {restoreBackup: restoreBackupAgain} = await startAgain();
+
+        await restoreBackupAgain(backup);
+
+        const [container] = profile.snapshot().containers;
+
+        assert.deepEqual(pinnedTabs().map(tab => [tab.url, tab.cookieStoreId]), [[PINNED_URL, container.cookieStoreId]]);
+        assert.equal(container.name.startsWith(temporaryContainerTitle), true, container.name);
     });
 });
 
@@ -804,7 +1021,7 @@ describe('The data that leaves the add-on names no container that is gone', () =
                 await Groups.update(group.id, reopenIn(aliveId));
             }
 
-            const {groups: [groupOfBackup], containers} = await AddonData.load();
+            const {groups: [groupOfBackup], containers} = await AddonData.load({withPinnedTabs: true});
 
             assert.equal(groupOfBackup.tabs[0].cookieStoreId, groupReopens ? aliveId : Constants.TEMPORARY_CONTAINER);
             assert.deepEqual(Object.values(containers).map(container => container.name), groupReopens ? ['Alive'] : []);
@@ -870,7 +1087,7 @@ describe('The data that leaves the add-on names no container that is gone', () =
         await Settings.save({defaultGroupProps: {newTabContainer: goneId, excludeContainersForReOpen: [goneId], isSticky: true}});
         await profile.settled();
 
-        const {defaultGroupProps, containers} = await AddonData.load();
+        const {defaultGroupProps, containers} = await AddonData.load({withPinnedTabs: true});
 
         assert.deepEqual(defaultGroupProps, {isSticky: true});
         assert.deepEqual(containers, {});
@@ -879,6 +1096,150 @@ describe('The data that leaves the add-on names no container that is gone', () =
 
         assert.equal(syncResult.ok, true, syncResult.error?.message);
         assert.deepEqual(gist.read().defaultGroupProps, {isSticky: true});
+    });
+});
+
+describe('A backup file holds its keys in one order', () => {
+    const SUB_GROUP = {id: 'abcd1234', title: 'Sub', collapsed: false, color: 'blue'};
+
+    const loadGroupKeys = async t => Object.keys(await loadNewGroup(t, 'A new group'));
+
+    // the file the export button of the options page saves: the fresh data with `stored` over it, and a pinned tab
+    async function saveBackup(t, stored) {
+        const profile = launch(t, {
+            storage: {local: {...await loadFreshData(t), ...stored}},
+            windows: [{tabs: [{url: 'https://example.com/pinned', pinned: true}, {}]}],
+        });
+        const page = profile.addon.open(OPTIONS_PAGE);
+
+        await startBackground(profile);
+
+        const {postMessage} = (await page.import('/js/messages.js')).connectToBackground('addon-data.test', []);
+
+        postMessage('create-backup', {includeFavIconUrl: true, includeThumbnail: true});
+        await profile.settled();
+        profile.user.answerSaveAs(true);
+        await profile.settled();
+
+        const [backupFile] = profile.downloadedFiles.values();
+
+        return JSON.parse(await backupFile.text());
+    }
+
+    // an archived group keeps its tabs in the storage
+    async function saveBackupOfReversedData(t) {
+        const group = await loadNewGroup(t, 'Reversed', {isArchive: true, subGroups: [SUB_GROUP], tabs: [
+            reversed({url: 'https://example.com/a', title: 'A', subGroupId: SUB_GROUP.id, favIconUrl: ICON, thumbnail: ICON, lastAccessed: 5}),
+            reversed({url: 'https://example.com/b', title: 'B', favIconUrl: ICON, lastAccessed: 6, openerOffset: -1}),
+        ]});
+
+        const {hotkeys} = await loadFreshData(t);
+
+        return saveBackup(t, {
+            defaultGroupProps: {isSticky: true, prependTitleToWindow: true, iconViewType: 'title'},
+            groups: [reversed(group)],
+            hotkeys: hotkeys.map(reversed),
+            browserSettings: {verticalTabs: true, newTabPosition: 'atEnd'},
+        });
+    }
+
+    test('The order of the keys: the data', async t => {
+        const backup = await saveBackupOfReversedData(t);
+        const settingKeys = Object.keys(await loadFreshData(t)).filter(key => key !== 'version' && key !== 'groups');
+
+        assert.deepEqual(Object.keys(backup), ['version', 'groups', ...settingKeys, 'containers', 'pinnedTabs']);
+    });
+
+    test('The order of the keys: a group, the default group', async t => {
+        const backup = await saveBackupOfReversedData(t);
+        const groupKeys = await loadGroupKeys(t);
+
+        assert.deepEqual(backup.groups.map(group => Object.keys(group)), [groupKeys]);
+        assert.deepEqual(Object.keys(backup.defaultGroupProps), ['iconViewType', 'prependTitleToWindow', 'isSticky']);
+    });
+
+    test('The order of the keys: a saved tab', async t => {
+        const backup = await saveBackupOfReversedData(t);
+        const tabs = [...backup.groups[0].tabs, ...backup.pinnedTabs];
+
+        assert.deepEqual(Object.keys(backup.groups[0].tabs[0]), ['url', 'title', 'subGroupId', 'favIconUrl', 'thumbnail', 'lastAccessed']);
+        assert.deepEqual(Object.keys(backup.groups[0].tabs[1]), ['url', 'title', 'favIconUrl', 'lastAccessed', 'openerOffset']);
+
+        for (const tab of tabs) {
+            assert.deepEqual(Object.keys(tab), TAB_KEYS.filter(key => Object.hasOwn(tab, key)));
+        }
+    });
+
+    test('The order of the keys: an item of `hotkeys`', async t => {
+        const backup = await saveBackupOfReversedData(t);
+
+        assert.deepEqual(backup.hotkeys, (await loadFreshData(t)).hotkeys);
+        assert.equal(backup.hotkeys.length > 0, true);
+
+        for (const hotkey of backup.hotkeys) {
+            assert.deepEqual(Object.keys(hotkey), ['value', 'action', 'groupId']);
+        }
+    });
+
+    test('The order of the keys: `browserSettings`', async t => {
+        const backup = await saveBackupOfReversedData(t);
+
+        assert.deepEqual(backup.browserSettings, {newTabPosition: 'atEnd', verticalTabs: true});
+        assert.deepEqual(Object.keys(backup.browserSettings), ['newTabPosition', 'verticalTabs']);
+    });
+
+    test('A group of the storage in another order', async t => {
+        const backup = await saveBackup(t, {groups: [reversed(await loadNewGroup(t, 'Reversed'))]});
+
+        assert.deepEqual(Object.keys(backup.groups[0]), await loadGroupKeys(t));
+    });
+
+    test('A key that is not of the format', async t => {
+        const backup = await saveBackup(t, {groups: [{testKey: true, ...await loadNewGroup(t, 'With a key of its own')}]});
+
+        assert.deepEqual(Object.keys(backup.groups[0]), [...await loadGroupKeys(t), 'testKey']);
+    });
+
+    test('A backup through the host', async t => {
+        const group = await loadNewGroup(t, 'Reversed');
+        const startTime = Date.UTC(2026, 10, 1, 12);
+        const profile = launch(t, {
+            time: startTime,
+            permissions: ['nativeMessaging'], // without it the start moves the backup to the downloads
+            storage: {local: {...await loadFreshData(t), groups: [reversed(group)], autoBackupLocation: 'host'}},
+            // two days ago: the alarm of the auto backup runs at the start
+            localStorage: {'Background/autoBackupLastTimeStamp': JSON.stringify(startTime - 2 * 24 * 60 * 60 * 1000)},
+            // an auto backup without an open tab of a group is skipped
+            windows: [{tabs: [{url: 'https://example.com/a', session: {groupId: group.id}}]}],
+        });
+        const background = profile.addon.background();
+        const Constants = await background.import('/js/constants.js');
+        const savedByHost = [];
+
+        profile.host(Constants.HOST.NAME, message => {
+            if (message.action === 'get-version') {
+                return {ok: true, data: Constants.HOST.VERSION};
+            }
+
+            if (message.action === 'save-backup') {
+                savedByHost.push(message.data);
+            }
+
+            return {ok: true};
+        });
+
+        await background.import('/background.js');
+        await profile.settled();
+        await profile.wait(10 * 60 * 1000);
+
+        assert.equal(savedByHost.length, 1);
+
+        const [data] = savedByHost;
+        const settingKeys = Object.keys(await loadFreshData(t)).filter(key => key !== 'version' && key !== 'groups');
+
+        assert.deepEqual(Object.keys(data), ['version', 'groups', ...settingKeys, 'containers']);
+        assert.deepEqual(Object.keys(data.groups[0]), await loadGroupKeys(t));
+        assert.deepEqual(data.groups[0].tabs.map(tab => tab.url), ['https://example.com/a']);
     });
 });
 
@@ -1230,5 +1591,136 @@ describe('The inside of the migration of the area of Firefox Sync', () => {
         const result = await migrateSyncData(structuredClone(area), [{version: '4', migration() { hasRun = true; }}]);
 
         assert.deepEqual([hasRun, result.error, result.migrated, result.data], [false, 'updateAddonToLatestVersion', false, area]);
+    });
+});
+
+describe('`AddonData.sortKeys`: the order of the keys of the data that leaves the add-on', () => {
+    const importAddonData = t => launch(t).addon.background().import('/js/addon-data.js');
+
+    // a write into a frozen object throws
+    function deepFreeze(value) {
+        if (value === Object(value)) {
+            Object.values(value).forEach(deepFreeze);
+            Object.freeze(value);
+        }
+
+        return value;
+    }
+
+    const createTab = () => Object.fromEntries(TAB_KEYS.map(key => [key, `the value of ${key}`]));
+
+    test('the data is sorted in place: `sortKeys` gives the object it got', async t => {
+        const AddonData = await importAddonData(t);
+        const data = reversed({...await loadFreshData(t), containers: {}});
+
+        assert.equal(AddonData.sortKeys(data), data);
+    });
+
+    test('the keys a list knows stand in its order, the others after them, by their names', async t => {
+        const AddonData = await importAddonData(t);
+        const freshData = await loadFreshData(t);
+        const settingKeys = Object.keys(freshData).filter(key => key !== 'version' && key !== 'groups');
+        const data = {zebra: 1, pinnedTabs: [], ...reversed({...freshData, containers: {}}), apple: 2};
+
+        AddonData.sortKeys(data);
+
+        assert.deepEqual(Object.keys(data), ['version', 'groups', ...settingKeys, 'containers', 'apple', 'pinnedTabs', 'zebra']);
+    });
+
+    test('data whose keys stand in the order gets no write: frozen data passes, and so does data without a key of a list', async t => {
+        const AddonData = await importAddonData(t);
+        const group = {...await loadNewGroup(t, 'In the order'), tabs: [createTab(), {url: 'https://example.com/', lastAccessed: 5}], testKey: true};
+        const {iconColor, ...groupWithoutKey} = group;
+        const data = {
+            version: '6.0',
+            groups: [group, groupWithoutKey],
+            defaultGroupProps: {iconViewType: 'title', isSticky: true},
+            browserSettings: {newTabPosition: 'atEnd', verticalTabs: true},
+            hotkeys: [{value: 'Ctrl+Backquote', action: 'load-next-group', groupId: null, testKey: true}, {value: 'F2', groupId: null}],
+            containers: {},
+            pinnedTabs: [],
+        };
+
+        AddonData.sortKeys(deepFreeze(data));
+    });
+
+    test('an item of `hotkeys` is sorted by the keys of a default hotkey, the others after them, by their names; `browserSettings` by the names of its keys', async t => {
+        const AddonData = await importAddonData(t);
+        const freshData = await loadFreshData(t);
+        const hotkeyKeys = Object.keys(freshData.hotkeys[0]);
+        const sortedHotkeys = [{...freshData.hotkeys[0], apple: 1, zebra: 2}, freshData.hotkeys[1]];
+        const data = {
+            ...freshData,
+            hotkeys: [{zebra: 2, ...reversed(freshData.hotkeys[0]), apple: 1}, reversed(freshData.hotkeys[1])],
+            browserSettings: {verticalTabs: true, newTabPosition: 'atEnd'},
+            containers: {},
+        };
+
+        AddonData.sortKeys(data);
+
+        assert.deepEqual(hotkeyKeys, ['value', 'action', 'groupId']);
+        assert.deepEqual(data.hotkeys.map(hotkey => Object.keys(hotkey)), [[...hotkeyKeys, 'apple', 'zebra'], hotkeyKeys]);
+        assert.deepEqual(data.hotkeys, sortedHotkeys);
+        assert.deepEqual(Object.keys(data.browserSettings), ['newTabPosition', 'verticalTabs']);
+        assert.deepEqual(data.browserSettings, {newTabPosition: 'atEnd', verticalTabs: true});
+    });
+
+    test('the top level, the default group, each group and each of its tabs are sorted, and every value stays', async t => {
+        const AddonData = await importAddonData(t);
+        const freshData = await loadFreshData(t);
+        const groups = [
+            await loadNewGroup(t, 'First', {tabs: [createTab(), createTab()]}),
+            await loadNewGroup(t, 'Second', {isArchive: true, tabs: [createTab()]}),
+        ];
+        const sortedData = {...freshData, groups, defaultGroupProps: {iconViewType: 'title', isSticky: true}, containers: {}};
+        const data = reversed({
+            ...sortedData,
+            groups: groups.map(group => reversed({...group, tabs: group.tabs.map(reversed)})),
+            defaultGroupProps: reversed(sortedData.defaultGroupProps),
+        });
+
+        AddonData.sortKeys(data);
+
+        const settingKeys = Object.keys(freshData).filter(key => key !== 'version' && key !== 'groups');
+        const groupKeys = Object.keys(groups[0]);
+
+        assert.deepEqual(Object.keys(data), ['version', 'groups', ...settingKeys, 'containers']);
+        assert.deepEqual(Object.keys(data.defaultGroupProps), ['iconViewType', 'isSticky']);
+        assert.deepEqual(data.groups.map(group => Object.keys(group)), [groupKeys, groupKeys]);
+        assert.deepEqual(data.groups.flatMap(group => group.tabs.map(tab => Object.keys(tab))), [TAB_KEYS, TAB_KEYS, TAB_KEYS]);
+        assert.deepEqual(data, sortedData);
+    });
+
+    test('a record of the cloud without tabs, `{id, uploadToCloud: false}`, is sorted as a group', async t => {
+        const AddonData = await importAddonData(t);
+        const data = {
+            version: '6.0',
+            groups: [{uploadToCloud: false, id: 'a-local-only-group-of-another-device'}],
+            defaultGroupProps: {},
+            browserSettings: {},
+            hotkeys: [],
+        };
+
+        AddonData.sortKeys(data);
+
+        assert.deepEqual(data.groups, [{id: 'a-local-only-group-of-another-device', uploadToCloud: false}]);
+        assert.deepEqual(Object.keys(data.groups[0]), ['id', 'uploadToCloud']);
+    });
+
+    test('the guard of the list of a tab: a frozen tab the add-on saves with every key gets no write, so the list holds the order of `Tabs.prepareForSaveTab`', async t => {
+        const background = launch(t).addon.background();
+        const AddonData = await background.import('/js/addon-data.js');
+        const Tabs = await background.import('/js/tabs.js');
+
+        // any key has a value: a new key of a saved tab gets into the tab by itself
+        const sourceTab = new Proxy({}, {get: () => ICON});
+        const tab = Tabs.prepareForSaveTab(sourceTab, {includeGroupId: true, includeFavIconUrl: true, includeThumbnail: true});
+
+        assert.deepEqual(Object.keys(tab).toSorted(), TAB_KEYS.toSorted());
+
+        // `!` is before any key by name: with it a key the list does not know stands out of its place
+        const group = {...await loadNewGroup(t, 'With the tab'), tabs: [{...tab, '!': true}]};
+
+        AddonData.sortKeys(deepFreeze({version: '6.0', groups: [group], defaultGroupProps: {}, browserSettings: {}, hotkeys: []}));
     });
 });

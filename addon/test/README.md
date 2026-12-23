@@ -25,7 +25,7 @@ a page, the test makes the call of a module that the page makes.
   Every scenario of the spec that is not `(manual)` has one test, named by the scenario word for word; a scenario with
   a table has a test per row of the table.
 - A module without a spec has the file named after the module: `shared-state.test.js`, `version-utils.test.js`,
-  `json.test.js`.
+  `json.test.js`, `utils.test.js`, `groups.test.js`.
 - A test that stands on no scenario checks a promise of the inside of a module, which a spec does not make. Its name
   says what happens and what is expected.
 
@@ -35,8 +35,13 @@ exactly the keys of the data of a new install. An entry of the migration that fo
 The others check what `migrate` answers to a place of the data it does not know and to data it cannot take, what a
 backup file and the cloud hold after it, and the rules of the entries: each gets the data the previous one left
 (`docs/DESIGN-DATA.md` §4). The add-on has one entry, so the rules of several entries are checked on entries of the
-test, which `migrate` takes in place of its own. The last group does the same for the migration of the area of
+test, which `migrate` takes in place of its own. The next group does the same for the migration of the area of
 Firefox Sync, `migrateSyncData` (`docs/DESIGN-DATA.md` §7).
+
+Its last group is `AddonData.sortKeys`, the order of the keys of the data that leaves the add-on
+(`docs/DESIGN-DATA.md` §9). The last test of it is the guard of the list of a saved tab: a frozen tab the add-on saves
+with every key must pass without a write, so a key moved or added in `Tabs.prepareForSaveTab` and not in the list fails
+there.
 
 `migration.test.js` stands on no scenario: it is the states of the migration in the three places of the data at the
 majors to come. The add-on has one entry and no gist older than its format, so the start on a storage, the restore of
@@ -44,6 +49,12 @@ a file and the sync with a gist run whole on three entries of the test, put in p
 A test expects what the rule gives (`docs/DESIGN-DATA.md` §4), not what the code does: the storage has the value of the
 entry for a key it lacked; a file and the gist change locally only what they held; what they did not hold stays as it
 is locally, and with the clearing has the value of a new install.
+
+`utils.test.js` is `Utils.isDeepEqual` alone, whether two values are equal as data: the merge of the sync, the
+storage and the pages compare by it.
+
+`groups.test.js` is one promise of `groups.js` so far: an archiving of a group on the device keeps the icon and the
+thumbnail of a tab that lie in its session alone, which the cache has not read (`docs/DESIGN-CLOUD-UPLOAD.md` §5).
 
 `migration-entries-prop.js` is not a test: it is those entries and the data of the formats before them. The manifest is
 6.x, so the entries are "4", "5" and "6", and `3.0` is the format before them all. Their keys are real keys of the
@@ -59,7 +70,8 @@ creates it.
 `serveGithubGist(profile, {fileName, token})` answers the requests of `sync/cloud/githubgist.js` to
 `https://api.github.com/` with one private gist of one file, kept in the memory of the test: the list of the gists, the
 gist, its commits, the creation of the gist and its edit. A request with another token gets the answer of GitHub to a
-wrong token, so a sync that must fail is a sync with a wrong token in the storage. The test never writes the data of
+wrong token, so a sync that must fail is a sync with a wrong token in the storage; a sync asked to trust the cloud
+before the first upload fails too, there is no gist yet. The test never writes the data of
 the cloud by hand: the first sync uploads the data of the add-on itself, `read()` gives it, and `write(data)` puts it
 back changed, as an upload of another device. `uploads` counts the writes of the file the add-on has made, so a test
 sees whether a sync uploaded; a write of another device does not count.

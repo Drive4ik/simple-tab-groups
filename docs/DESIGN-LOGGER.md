@@ -84,7 +84,10 @@ manager and the options; and by hand where a caught error must still reach the u
 
 `CloudError` and `HostError` write themselves in their constructors, a `CloudError` that is
 `temporary` or `expected` as `warn`: `throw log.error('step', new CloudError(…))` gives one
-saved record (`DESIGN-CLOUD-UPLOAD.md` §7).
+saved record (`DESIGN-CLOUD-UPLOAD.md` §7). Whoever builds the error says whether it is expected:
+data newer than the add-on, an empty token of the sync and the answer "no gist of this file name"
+are. The check of a token builds no error for the answer that means GitHub takes the token: it
+names the status that is the answer.
 
 ## 4. Arguments and stacks
 

@@ -1437,6 +1437,10 @@
         "message": "__MSG_extensionName__ файл резервної копії для синхронізації в хмарі",
         "description": "Simple Tab Groups backup file for cloud sync"
     },
+    "githubNotFound": {
+        "message": "Резервну копію GitHub Gist не знайдено",
+        "description": "GitHub Gist backup not found"
+    },
     "githubInvalidGistContent": {
         "message": "Резервна копія GitHub Gist містить некоректні дані",
         "description": "GitHub Gist backup has incorrect data"

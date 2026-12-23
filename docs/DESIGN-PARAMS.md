@@ -46,6 +46,9 @@ change of the option, by `restoreBackup` from what it is about to write, `DESIGN
 the callers do not check it.
 `sortByIndex` — `Tabs.list`.
 
+Reading the data of the add-on — `withPinnedTabs` (`AddonData.load`): the data comes with the
+pinned tabs, as a backup carries them (`DESIGN-GROUPS.md` §8); `false` by default.
+
 Saving a tab — `includeGroupId`, `includeSubGroupId`, `includeFavIconUrl`,
 `includeThumbnail`, `includeOpener`, `includeLastAccessed` (`Tabs.prepareForSaveTab`).
 

@@ -604,6 +604,47 @@ describe('An answer and its events come in the recorded order', () => {
     });
 });
 
+// the model answers a whole area in the order its keys were first written in, in every area, and the browser has an order
+// of its own for each (docs/BEHAVIOR-STORAGE.md §12). Two things are not measured and wait with the model: the order of
+// the names that differ in case, and whether a write of one key alone moves it in storage.sync
+describe('The keys of a whole storage area come in the order of the area', () => {
+    // three keys, a key a write, then the three by one write in another order: what get() of the area gives after each
+    async function orderOfKeys(t, area) {
+        const storage = launch(t).addon.background().browser.storage[area];
+
+        for (const key of ['testOrderM', 'testOrderZ', 'testOrderA']) {
+            await storage.set({[key]: 1});
+        }
+
+        const afterThreeWrites = Object.keys(await storage.get());
+
+        await storage.set({testOrderZ: 2, testOrderM: 2, testOrderA: 2});
+
+        return [afterThreeWrites, Object.keys(await storage.get())];
+    }
+
+    test('storage.local: by the names of the keys', {todo: 'the model answers in the order of the first writes'}, async t => {
+        assert.deepEqual(await orderOfKeys(t, 'local'), [
+            ['testOrderA', 'testOrderM', 'testOrderZ'],
+            ['testOrderA', 'testOrderM', 'testOrderZ'],
+        ]);
+    });
+
+    test('storage.session: in the order the keys were first written in', async t => {
+        assert.deepEqual(await orderOfKeys(t, 'session'), [
+            ['testOrderM', 'testOrderZ', 'testOrderA'],
+            ['testOrderM', 'testOrderZ', 'testOrderA'],
+        ]);
+    });
+
+    test('storage.sync: in the order of the last write of the keys', {todo: 'the model answers in the order of the first writes'}, async t => {
+        assert.deepEqual(await orderOfKeys(t, 'sync'), [
+            ['testOrderM', 'testOrderZ', 'testOrderA'],
+            ['testOrderZ', 'testOrderM', 'testOrderA'],
+        ]);
+    });
+});
+
 describe('The names in browser follow the manifest and the context', () => {
     test('An optional permission that is not granted', t => {
         const background = launch(t).addon.background();

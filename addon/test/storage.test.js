@@ -296,6 +296,17 @@ describe('A skip-equal subscriber gets only real changes', () => {
         assert.deepEqual(changed.withSkipEqual, []);
     });
 
+    test('An object written again with its keys in another order is skipped', async t => {
+        const hotkeys = [{value: 'Ctrl+1', action: 'load-next-group'}, {value: 'Ctrl+2', action: 'load-prev-group'}];
+        const {profile, Storage} = await openStorage(t, {hotkeys});
+        const changed = subscribe(Storage, 'changed.hotkeys');
+
+        await Storage.set({hotkeys: hotkeys.map(({value, action}) => ({action, value}))});
+        await profile.settled();
+
+        assert.deepEqual(changed.withSkipEqual, []);
+    });
+
     test('An object with another content', async t => {
         const hotkeys = [{value: 'Ctrl+1', action: 'load-next-group'}, {value: 'Ctrl+2', action: 'load-prev-group'}];
         const newHotkeys = [hotkeys[0], {value: 'Ctrl+3', action: 'load-prev-group'}];

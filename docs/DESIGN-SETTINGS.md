@@ -68,12 +68,14 @@ scalars gives none.
 
 **`skipEqual`: a subscriber asks for real changes only.** The value of a key is what the storage
 holds; a key it has not has no value. A subscriber with `skipEqual` is called only when that value
-became another one. So an object is compared by its content, the first write of a key and its
-removal are always a change — the key had no value before, or has none after — and a batch event
-brings such a subscriber the changed keys alone, or does not come when there are none. The comparison is made only when a subscriber that asked for it is there, once per key, and
-is kept for the handling of that one event of the browser: nothing of it lives between two
-writes, so it cannot be out of date. A key nobody listens to with `skipEqual` is never compared —
-that is the groups.
+became another one. So an object is compared by its content (`Utils.isDeepEqual`): the order of
+its keys is no content, and a value written again with its keys in another order is no change.
+The first write of a key and its removal are always a change — the key had no value before, or
+has none after — and a batch event brings such a subscriber the changed keys alone, or does not
+come when there are none. The comparison is made only when a subscriber that asked for it is
+there, once per key, and is kept for the handling of that one event of the browser: nothing of it
+lives between two writes, so it cannot be out of date. A key nobody listens to with `skipEqual`
+is never compared — that is the groups.
 
 A subscriber is told of what comes after it subscribed: nothing is kept for a late one.
 
@@ -264,13 +266,15 @@ Read at the moment of use:
 **The data of the add-on as one object.** A backup and a sync begin with the same thing: the
 settings, the version of their format, the groups with their tabs and the containers those groups,
 their tabs and the default group use, in one object. `AddonData.load` builds it, and both take it from there, so a new key of the
-data is added in one place and neither of the two can miss it. The same module holds the passes
+data is added in one place and neither of the two can miss it. A backup asks the same call for
+the pinned tabs: they name containers too, and the containers are cleaned and described once,
+over everything the object names. The same module holds the passes
 over the containers that whole object names (`DESIGN-GROUPS.md` §8). The settings in it are a copy from
 the mirror (§1), not a read of the storage: the object is the caller's own, and the merge of a
 sync writes into it. What is in the data is the keys of the settings, `version` and `groups`
 (`DESIGN-DATA.md` §1); the other keys of the storage — the tabs to restore, the token and the
 file name of the gist — go neither into a backup nor to the cloud. The module knows the add-on, a caller knows where the
-data goes. The backup leaves an empty auto backup unsaved, adds the pinned tabs and turns the
+data goes. The backup leaves an empty auto backup unsaved and turns the pinned tabs and the
 tabs of every group into the form of a file. The sync names the default container the way the
 cloud does, and turns it back before it writes.
 
@@ -400,7 +404,8 @@ runs before the hook of its component: an event raised there would be heard by n
 A watcher cannot tell the input of the user from a value the mixin has just put into `options`:
 both are a change of the same field. One rule tells them apart: **a watcher works only while the
 screen shows something else than what is saved.** It compares the field with `Settings.get` — a
-scalar as it is, an object by its content — and leaves when they are equal. When they differ:
+scalar as it is, an object by its content, as the storage does (§2) — and leaves when they are
+equal. When they differ:
 
 1. the function of the watcher checks the input and gives the value to save. `undefined` means
    it refused: nothing is saved, and the field keeps what the user entered;

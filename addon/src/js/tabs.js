@@ -354,7 +354,7 @@ async function onUpdated(tabId, changeInfo, tab) {
             await Cache.setTabFavIcon(tab.id, changeInfo.favIconUrl)
                 .catch(log.catchSilent('cant set favIcon', tab, changeInfo));
         }
-    } else if (isLoaded(tab) && !tab.discarded) {
+    } else if (!keepsSavedFavIcon(tab)) {
         await Cache.removeTabFavIcon(tab.id);
         changeInfo.favIconUrl = null;
     }
@@ -856,7 +856,7 @@ export function getOpeners(tabs) {
     return new Map([...getOpenersById(tabs), ...getOpenersByOffset(tabs)]);
 }
 
-// "openerOffset" is always the last key of a saved tab (see prepareForSaveTab) - delete + add keeps it there
+// "openerOffset" is the last key of a saved tab (TAB_KEYS of addon-data.js) - delete + add keeps it there
 export function withOffsets(tabs, openers = getOpeners(tabs), {removeIds = false} = {}) {
     return tabs.map((tab, index) => {
         const openerIndex = tabs.indexOf(openers.get(tab));
@@ -2040,7 +2040,7 @@ export function prepareForSaveTab(
         tab.subGroupId = subGroupId;
     }
 
-    if (includeFavIconUrl && favIconUrl?.startsWith('data:')) {
+    if (includeFavIconUrl && Utils.isSavableFavIconUrl(favIconUrl)) {
         tab.favIconUrl = favIconUrl;
     }
 
@@ -2052,8 +2052,7 @@ export function prepareForSaveTab(
         tab.lastAccessed = lastAccessed;
     }
 
-    // last on purpose: withOffsets rewrites this key on an already saved tab (delete + add puts it last),
-    // and the cloud compares saved tabs as JSON strings - both writers must produce the same key order
+    // last, as in TAB_KEYS of addon-data.js: withOffsets rewrites it by delete + add
     if (includeOpener && openerOffset) {
         tab.openerOffset = openerOffset;
     }
@@ -2187,6 +2186,10 @@ export function isLoaded(tab) {
 
 export function isLoading(tab) {
     return tab.status === browser.tabs.TabStatus.LOADING;
+}
+
+export function keepsSavedFavIcon(tab) {
+    return !isLoaded(tab) || tab.discarded === true;
 }
 
 // an empty url in a snapshot gets what the cache knows (docs/BEHAVIOR-CREATE-TABS.md §12, §26)

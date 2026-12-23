@@ -85,6 +85,30 @@ export function isEqualPrimitiveArrays(array1, array2) {
         && JSON.stringify(array1.toSorted()) === JSON.stringify(array2.toSorted());
 }
 
+// keys in any order, a key of undefined is no key, arrays by the order of items
+export function isDeepEqual(value, other) {
+    if (value === other) {
+        return true;
+    }
+
+    if (isPrimitive(value) || isPrimitive(other)) {
+        return false;
+    }
+
+    if (Array.isArray(value) || Array.isArray(other)) {
+        return Array.isArray(value)
+            && Array.isArray(other)
+            && value.length === other.length
+            && value.every((item, index) => isDeepEqual(item, other[index]));
+    }
+
+    const keys = Object.keys(value).filter(key => value[key] !== undefined);
+    const otherKeys = Object.keys(other).filter(key => other[key] !== undefined);
+
+    return keys.length === otherKeys.length
+        && keys.every(key => isDeepEqual(value[key], other[key]));
+}
+
 export function isPrimitive(value) {
     return value !== Object(value);
 }
@@ -159,6 +183,10 @@ export async function sha256Hex(str) {
 const availableFavIconUrlRegExp = /^(data:|chrome:\/\/(global|browser|branding)\/content\/)/;
 export function isAvailableFavIconUrl(favIconUrl) {
     return availableFavIconUrlRegExp.test(favIconUrl ?? '');
+}
+
+export function isSavableFavIconUrl(favIconUrl) {
+    return favIconUrl?.startsWith('data:') === true;
 }
 
 const emptyUrls = new Set(['about:blank', 'about:newtab', 'about:home']);

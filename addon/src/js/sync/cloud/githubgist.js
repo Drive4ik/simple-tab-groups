@@ -21,7 +21,7 @@ export default class GithubGist {
 
     constructor(token, fileName, perPage = 30) {
         if (!token) {
-            throw new GithubError('githubInvalidToken', {cause: {isEmpty: true}});
+            throw new GithubError('githubInvalidToken', {cause: {isEmpty: true}, expected: true});
         } else if (!fileName) {
             throw new GithubError('githubInvalidFileName');
         } else if (perPage < 1 || perPage > 100) {
@@ -69,16 +69,9 @@ export default class GithubGist {
         return gist;
     }
 
+    // a gist without files: 422 is the answer of GitHub to a token it takes
     async checkToken() {
-        try {
-            await this.#request('POST', this.#mainUrl);
-        } catch (e) {
-            if (e.cause?.status === 422) {
-                return true;
-            }
-
-            throw e;
-        }
+        await this.#request('POST', this.#mainUrl, null, {expectedStatus: 422});
     }
 
     async #findGist() {
@@ -113,7 +106,7 @@ export default class GithubGist {
         this.hasGist || await this.#findGist();
 
         if (!this.hasGist) {
-            throw new GithubError('githubNotFound');
+            throw new GithubError('githubNotFound', {expected: true});
         }
 
         let gistUrl = this.#gistUrl;
@@ -140,6 +133,10 @@ export default class GithubGist {
             const gist = await this.getInfo(revision, progressApiFunc);
 
             const file = gist.files[this.#fileName];
+
+            if (!file) {
+                throw new GithubError('githubNotFound');
+            }
 
             let content;
 
@@ -193,7 +190,7 @@ export default class GithubGist {
         this.hasGist || await this.#findGist();
 
         if (!this.hasGist) {
-            throw new GithubError('githubNotFound');
+            throw new GithubError('githubNotFound', {expected: true});
         }
 
         const gist = await this.#request('PATCH', this.#gistUrl, {
@@ -292,6 +289,11 @@ export default class GithubGist {
         }
 
         const result = await response.clone().json();
+
+        if (response.status === options.expectedStatus) {
+            return result;
+        }
+
         const errors = result.errors?.map(err => err.message) ?? [];
         const errorsMessage = errors.length ? `. Errors: ${errors.join(', ')}` : '';
 

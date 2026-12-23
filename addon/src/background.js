@@ -1209,17 +1209,15 @@ async function resetAlarm(
 async function createBackup(params = {}, isAutoBackup = false) {
     using log = logger.start('createBackup', {params, isAutoBackup});
 
-    const data = await AddonData.load(params);
+    const data = await AddonData.load({...params, withPinnedTabs: true});
 
     if (isAutoBackup && (!data.groups.length || data.groups.filter(gr => !gr.isArchive).every(gr => !gr.tabs.length))) {
         log.warn('skip create auto backup, groups are empty');
         return false;
     }
 
-    const pinnedTabs = await Tabs.query({pinned: true}, {withSession: false});
-
-    if (pinnedTabs.length) {
-        data.pinnedTabs = Tabs.prepareForSave(pinnedTabs, {includeOpener: false});
+    if (data.pinnedTabs) {
+        data.pinnedTabs = Tabs.prepareForSave(data.pinnedTabs, {includeOpener: false});
     }
 
     for (const group of data.groups) {
@@ -1229,6 +1227,9 @@ async function createBackup(params = {}, isAutoBackup = false) {
 
         group.tabs = Tabs.prepareForSave(group.tabs, params);
     }
+
+    // docs/DESIGN-DATA.md §9
+    AddonData.sortKeys(data);
 
     if (isAutoBackup) {
         if (data.autoBackupLocation === Constants.AUTO_BACKUP_LOCATIONS.DOWNLOADS) {
@@ -1261,7 +1262,7 @@ async function restoreBackup(data, clearAddonDataBeforeRestore = false) {
         // await Utils.wait(1000);
     }
 
-    AddonData.mapDefaultContainer(data, Constants.DEFAULT_COOKIE_STORE_ID);
+    AddonData.useBrowserDefaultContainer(data);
 
     // what the restore writes (docs/DESIGN-DATA.md §6): the groups and the settings the backup has, and no other key
     // of it; with the clearing they go over the data of a new install
@@ -1359,7 +1360,13 @@ async function restoreBackup(data, clearAddonDataBeforeRestore = false) {
     const containersStorageMap = new Map;
 
     if (data.containers) {
-        const neededIds = AddonData.getContainerIds({groups: restoredGroups, defaultGroupProps: result.defaultGroupProps});
+        const restored = {
+            groups: restoredGroups,
+            defaultGroupProps: result.defaultGroupProps,
+            pinnedTabs: data.pinnedTabs,
+        };
+
+        const neededIds = AddonData.getContainerIds(restored);
 
         for (const [cookieStoreId, value] of Object.entries(data.containers)) {
             if (!neededIds.has(cookieStoreId)) {
@@ -1369,7 +1376,7 @@ async function restoreBackup(data, clearAddonDataBeforeRestore = false) {
             await Containers.findExistOrCreateSimilar(cookieStoreId, value, containersStorageMap);
         }
 
-        AddonData.replaceContainerIds(result, id => containersStorageMap.get(id) ?? id);
+        AddonData.replaceContainerIds(restored, id => containersStorageMap.get(id) ?? id);
     }
 
     // the containers the backup does not describe
@@ -1387,9 +1394,22 @@ async function restoreBackup(data, clearAddonDataBeforeRestore = false) {
     if (Array.isArray(data.pinnedTabs)) {
         const currentPinnedTabs = await Tabs.query({pinned: true}, {withSession: false});
 
+        const getContainerToOpenIn = tab => {
+            const cookieStoreId = Tabs.getContainerToOpenIn(tab, {});
+
+            if (Containers.isTemporary(cookieStoreId)) {
+                return Constants.TEMPORARY_CONTAINER;
+            }
+
+            return cookieStoreId;
+        };
+
         data.pinnedTabs = data.pinnedTabs.map(Tabs.tabUrlToAddon).filter(tab => {
             tab.pinned = true;
-            return !currentPinnedTabs.some(t => t.url === tab.url);
+
+            return !currentPinnedTabs.some(currentTab => {
+                return currentTab.url === tab.url && getContainerToOpenIn(currentTab) === getContainerToOpenIn(tab);
+            });
         });
 
         if (data.pinnedTabs.length) {

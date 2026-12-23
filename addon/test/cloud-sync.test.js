@@ -1,12 +1,16 @@
 // The spec `cloud-sync`: which settings a sync writes locally after the merge, when it tells the open pages of the
 // groups, and what it does with cloud data of an older format, with what that format did not hold, with damaged cloud
-// data and with the local-only settings. A test is named by its scenario and looks at that alone: what was written
-// into the storage and by whom, what the subscribers of the settings and of the groups were told, whether the sync
-// uploaded and which keys of the data the cloud holds after it. Of the merge of the groups one thing is checked: a key
-// of a group and of the default group an older cloud did not hold; of the merge of the tabs, whether the list of the
-// tabs of a group changed. Of the merge of the containers three things are checked: the first gist describes the
-// containers of the default group, a tab keeps a container that has `default` in its name, and a container the device
-// lacks is created and stays described in the cloud.
+// data, with the local-only settings and with a key that is not of the cloud. A test is named by its scenario and
+// looks at that alone: what was written into the storage and by whom, what the subscribers of the settings and of the
+// groups were told, whether the sync uploaded, and which keys of the data the cloud holds after it and in which order.
+// Of the merge of the groups two
+// things are checked: a key of a group and of the default group an older cloud did not hold, and a list of containers
+// of a group and of the default group; of the merge of the tabs, whether the list of the tabs of a group changed, and
+// what becomes of the title, the icon and the thumbnail of a tab. Of the merge of the containers three things are
+// checked: the first gist describes the containers of the default group, a tab keeps a container that has `default`
+// in its name, and a container the device lacks is created and stays described in the cloud. The last groups: what a
+// sync asked to trust the cloud does without a gist or without the file of the sync in a revision, and what is left
+// in the window of a loaded group the cloud archives, with the `unloaded` event of the groups.
 // A test that stands on no scenario says what happens, in lower case; most of them are the group `The inside of the
 // sync`.
 
@@ -17,23 +21,33 @@ import {readFileSync} from 'node:fs';
 import {launch} from '../../browser-stub/browser-stub.js?addonRoot=../addon/src/';
 import {loadFreshData} from './fresh-data-prop.js';
 import {serveGithubGist} from './github-gist-prop.js';
+import {installEntries, toOldFormat, loadNewGroup} from './migration-entries-prop.js';
 
 const MANIFEST = JSON.parse(readFileSync(new URL('../src/manifest.json', import.meta.url), 'utf8'));
+const MESSAGES = JSON.parse(readFileSync(new URL('../src/_locales/en/messages.json', import.meta.url), 'utf8'));
 const ADDON_MAJOR = Number.parseInt(MANIFEST.version, 10);
 
 const GIST_TOKEN = 'the-token-of-the-gist';
 const OLDER_VERSION = '5.3'; // the version of the data of an older major
 
+const TRUSTS = [['the cloud trusted', 'TRUST_CLOUD'], ['the local data trusted', 'TRUST_LOCAL']];
+
 const groupOf = (groups, groupId) => groups.find(group => group.id === groupId);
+const reversed = object => Object.fromEntries(Object.entries(object).reverse());
 
 // the add-on at work with the sync set up and the options page open, GitHub is the gist of the prop. `runSync` is the call
 // a sync button of the page makes, and gives the result of the sync; `sync` is the same for a sync that must pass. A
 // test takes the cloud from the add-on itself: the first sync uploads its data, and the test puts it back changed, as an
-// upload of another device
-async function startAddon(t, stored = {}) {
-    const profile = launch(t, {storage: {local: {...await loadFreshData(t), syncOptionsLocation: 'local', githubGistToken: GIST_TOKEN, ...stored}}});
+// upload of another device. `withEntriesOfTest`: the entries of migration-entries-prop.js, the add-on's own convert
+// nothing in a gist
+async function startAddon(t, stored = {}, {withEntriesOfTest = false, browser = {}} = {}) {
+    const profile = launch(t, {browser, storage: {local: {...await loadFreshData(t), syncOptionsLocation: 'local', githubGistToken: GIST_TOKEN, ...stored}}});
     const page = profile.addon.open('/options/options.html'); // before the start: the add-on meets its tab as it reads the tabs
     const background = profile.addon.background();
+
+    if (withEntriesOfTest) {
+        await installEntries(background);
+    }
 
     await background.import('/background.js');
     await profile.settled();
@@ -51,10 +65,10 @@ async function startAddon(t, stored = {}) {
     Settings.on('changed:keys', ({keys}) => toldKeys.background.push(keys));
     PageSettings.on('changed:keys', ({keys}) => toldKeys.page.push(keys));
 
-    async function runSync(trust) {
+    async function runSync(trust, revision) {
         writesBeforeSync = profile.calls('storage.local.set').length;
 
-        const syncResult = await sendMessageModule('BG.cloudSync', {trust});
+        const syncResult = await sendMessageModule('BG.cloudSync', {trust, revision});
         await profile.settled();
 
         return syncResult;
@@ -86,6 +100,17 @@ async function startAddon(t, stored = {}) {
     }
 
     return {profile, background, page, gist, Cloud, PageSettings, toldKeys, runSync, sync, storageWrites, settingsWrites, localOnlySettingsOf};
+}
+
+// the answer to a request of a revision of the gist of the prop: a revision made before the gist had the file of the sync
+function serveRevisionWithoutFile(profile) {
+    profile.network('https://api.github.com/gists/gist1/', () => Response.json({
+        id: 'gist1',
+        public: false,
+        updated_at: new Date(profile.time).toISOString(),
+        files: {'another-file.json': {raw_url: `https://gist.githubusercontent.com/user/gist1/raw/${'1'.repeat(40)}/another-file.json`, content: '{}', truncated: false}},
+        history: [{version: 'commit0'}],
+    }));
 }
 
 describe('The sync saves only the settings the merge changed', () => {
@@ -440,7 +465,7 @@ describe('What an older cloud did not hold comes from the local data', () => {
 
     const storedOf = profile => profile.snapshot().storage.local;
 
-    for (const [trustName, trust] of [['the cloud trusted', 'TRUST_CLOUD'], ['the local data trusted', 'TRUST_LOCAL']]) {
+    for (const [trustName, trust] of TRUSTS) {
         test(`A setting an older cloud did not hold: ${trustName}`, async t => {
             const {profile, gist, Cloud, sync} = await startAddon(t, {showArchivedGroups: false});
 
@@ -654,6 +679,35 @@ describe('Damaged cloud data stops the sync', () => {
     });
 });
 
+describe('The cloud holds its containers', () => {
+    for (const [cloudTitle, version] of [['The cloud', null], ['An older cloud', OLDER_VERSION]]) {
+        test(`${cloudTitle} lacks the containers`, async t => {
+            const {gist, runSync, sync, storageWrites} = await startAddon(t);
+
+            await sync();
+
+            const {containers, ...cloudData} = gist.read();
+
+            gist.write({...cloudData, version: version ?? cloudData.version});
+
+            const uploadsBefore = gist.uploads;
+            const syncResult = await runSync();
+
+            assert.deepEqual([syncResult.ok, syncResult.error?.lang], [false, 'githubInvalidGistContent']);
+            assert.deepEqual(storageWrites(), []);
+            assert.equal(gist.uploads, uploadsBefore);
+        });
+    }
+
+    test('The first gist of data that names no container', async t => {
+        const {gist, sync} = await startAddon(t);
+
+        await sync();
+
+        assert.deepEqual(gist.read().containers, {});
+    });
+});
+
 describe('The local-only settings stay local', () => {
     test('The first sync', async t => {
         const {gist, sync, localOnlySettingsOf} = await startAddon(t);
@@ -697,6 +751,71 @@ describe('The local-only settings stay local', () => {
     });
 });
 
+describe('A key that is not of the cloud takes no part in a sync', () => {
+    const PINNED_TABS = [{url: 'https://example.com/pinned', title: 'Pinned', cookieStoreId: 'cloud-container-9'}];
+
+    // the cloud after a sync that uploads: its first sync uploaded it, `changeCloud` wrote into it by hand, and a group
+    // was created locally
+    async function syncAfterChangeByHand(addon, changeCloud) {
+        const {background, gist, Cloud, sync} = addon;
+        const Groups = await background.import('/js/groups.js');
+
+        await sync();
+
+        const cloudData = gist.read();
+
+        changeCloud(cloudData);
+        gist.write(cloudData);
+
+        await Groups.add(undefined, [], 'Created locally');
+
+        const uploadsBefore = gist.uploads;
+
+        await sync(Cloud.TRUST_LOCAL);
+
+        assert.equal(gist.uploads, uploadsBefore + 1);
+
+        return gist.read();
+    }
+
+    test('Pinned tabs of a container the gist does not describe', async t => {
+        const cloudData = await syncAfterChangeByHand(await startAddon(t), cloudData => {
+            cloudData.pinnedTabs = structuredClone(PINNED_TABS);
+        });
+
+        assert.deepEqual(cloudData.pinnedTabs, PINNED_TABS);
+    });
+
+    test('Pinned tabs of a container the gist describes', async t => {
+        const cloudData = await syncAfterChangeByHand(await startAddon(t), cloudData => {
+            cloudData.pinnedTabs = structuredClone(PINNED_TABS);
+            cloudData.containers['cloud-container-9'] = {name: 'Work', icon: 'briefcase', color: 'orange', cookieStoreId: 'cloud-container-9'};
+        });
+
+        assert.deepEqual(cloudData.pinnedTabs, PINNED_TABS);
+    });
+
+    test('A key of no meaning through an upload', async t => {
+        const cloudData = await syncAfterChangeByHand(await startAddon(t), cloudData => {
+            cloudData.testKey = {groups: [1], version: null};
+        });
+
+        assert.deepEqual(cloudData.testKey, {groups: [1], version: null});
+    });
+
+    test('A local-only setting through an upload', async t => {
+        const addon = await startAddon(t);
+        const localPath = await addon.background.browser.storage.local.get('autoBackupFilePath');
+
+        const cloudData = await syncAfterChangeByHand(addon, cloudData => {
+            cloudData.autoBackupFilePath = 'the-path-of-another-device';
+        });
+
+        assert.equal(cloudData.autoBackupFilePath, 'the-path-of-another-device');
+        assert.deepEqual(await addon.background.browser.storage.local.get('autoBackupFilePath'), localPath);
+    });
+});
+
 describe('The inside of the sync', () => {
     const SUB_GROUP = {id: 'abcd1234', title: 'Sub', collapsed: false, color: 'blue'};
 
@@ -735,8 +854,8 @@ describe('The inside of the sync', () => {
         assert.deepEqual([localGroup.isSticky, cloudRecord.isSticky, uploads], [true, true, 1]);
     });
 
-    // the last key, given back, stands where it stood: a comparison of the records as texts sees no difference
-    for (const [trustName, trust] of [['the cloud trusted', 'TRUST_CLOUD'], ['the local data trusted', 'TRUST_LOCAL']]) {
+    // the key, given back, leaves the record equal to the local group: a comparison of the records sees no difference
+    for (const [trustName, trust] of TRUSTS) {
         test(`a record of a group that lost its last key by hand in a cloud of the format of the add-on, ${trustName}: that same sync uploads the record with the key`, async t => {
             const {key, uploads, cloudRecord} = await syncWithErasedKey(t, record => Object.keys(record).at(-1), trust);
 
@@ -857,6 +976,209 @@ describe('The inside of the sync', () => {
             assert.deepEqual(['githubInvalidGistContent', 'updateAddonToLatestVersion'].filter(key => savedErrors.includes(key)), expectedErrors);
         });
     }
+
+    test('a sync with an empty token: the sync fails and leaves no saved error, the sync is on and not set up', async t => {
+        const {background, runSync} = await startAddon(t, {githubGistToken: ''});
+        const {Errors} = await background.import('/js/logger.js');
+        const errorsBefore = Errors.get().length;
+
+        const syncResult = await runSync();
+
+        assert.deepEqual([syncResult.ok, syncResult.error.lang], [false, 'githubInvalidToken']);
+        assert.deepEqual(Errors.get().slice(errorsBefore), []);
+    });
+
+    test('a check of a token GitHub takes: the check passes and leaves no saved error', async t => {
+        const {profile, background, page} = await startAddon(t);
+        const {Errors} = await background.import('/js/logger.js');
+        const {default: GithubGist} = await page.import('/js/sync/cloud/githubgist.js');
+
+        // a gist without files: 422 is the answer of GitHub to a token it takes
+        profile.network('https://api.github.com/gists', () => Response.json({message: 'Validation Failed'}, {status: 422}));
+
+        const errorsBefore = Errors.get().length;
+
+        await new GithubGist(GIST_TOKEN, 'check-token').checkToken();
+        await profile.settled();
+
+        assert.deepEqual(Errors.get().slice(errorsBefore), []);
+    });
+
+    test('the first sync without a gist: the sync passes and leaves no saved error', async t => {
+        const {background, sync} = await startAddon(t);
+        const {Errors} = await background.import('/js/logger.js');
+        const errorsBefore = Errors.get().length;
+
+        await sync();
+
+        assert.deepEqual(Errors.get().slice(errorsBefore), []);
+    });
+
+    test('a page reads the gist of a token that has no gist: it gets `githubNotFound`, and no error is saved', async t => {
+        const {profile, background, page} = await startAddon(t);
+        const {Errors} = await background.import('/js/logger.js');
+        const {default: GithubGist} = await page.import('/js/sync/cloud/githubgist.js');
+        const errorsBefore = Errors.get().length;
+
+        const error = await new GithubGist(GIST_TOKEN, 'a-file-no-gist-has.json').getInfo().catch(error => error);
+        await profile.settled();
+
+        assert.equal(error.lang, 'githubNotFound');
+        assert.deepEqual(Errors.get().slice(errorsBefore), []);
+    });
+
+    // a refusal of what was asked for: the developer reads it in the saved errors
+    test('a restore of a revision without the file of the sync: `githubNotFound` stays among the saved errors', async t => {
+        const {profile, background, Cloud, runSync, sync} = await startAddon(t);
+        const {Errors} = await background.import('/js/logger.js');
+
+        await sync();
+        serveRevisionWithoutFile(profile);
+
+        const errorsBefore = Errors.get().length;
+
+        await runSync(Cloud.TRUST_CLOUD, 'the-revision-without-the-file');
+
+        const savedErrors = Errors.get().slice(errorsBefore);
+
+        assert.deepEqual([savedErrors.length, JSON.stringify(savedErrors).includes('githubNotFound')], [1, true]);
+    });
+});
+
+describe('The default container has one name in the cloud', () => {
+    // the stub names the default container of a tab `firefox-default` in any browser: the group has no tab
+    test('A browser with another name of the default container', async t => {
+        const {profile, background, gist, sync} = await startAddon(t, {}, {browser: {name: 'IceCat', vendor: 'GNU'}});
+        const Constants = await background.import('/js/constants.js');
+        const Groups = await background.import('/js/groups.js');
+
+        assert.equal(Constants.DEFAULT_COOKIE_STORE_ID, 'icecat-default');
+
+        const {id: groupId} = await Groups.add(undefined, [], 'Without a container');
+
+        await sync();
+
+        const uploadsBefore = gist.uploads;
+
+        await sync();
+
+        assert.equal(groupOf(gist.read().groups, groupId).newTabContainer, 'cloud-container-default');
+        assert.equal(groupOf(profile.snapshot().storage.local.groups, groupId).newTabContainer, 'icecat-default');
+        assert.equal(gist.uploads, uploadsBefore);
+    });
+
+    test('The name of the default container in the cloud', async t => {
+        const {profile, background, gist, sync} = await startAddon(t);
+        const Groups = await background.import('/js/groups.js');
+        const {id: groupId} = await Groups.add(undefined, [], 'Without a container');
+
+        await sync();
+
+        assert.equal(groupOf(gist.read().groups, groupId).newTabContainer, 'cloud-container-default');
+        assert.equal(groupOf(profile.snapshot().storage.local.groups, groupId).newTabContainer, 'firefox-default');
+    });
+
+    test('A cloud that names the default container another way', async t => {
+        const {background, gist, Cloud, sync} = await startAddon(t);
+        const Groups = await background.import('/js/groups.js');
+        const {id: groupId} = await Groups.add(undefined, [], 'Without a container');
+
+        await sync();
+
+        const cloudData = gist.read();
+
+        groupOf(cloudData.groups, groupId).newTabContainer = 'icecat-default';
+        gist.write(cloudData);
+
+        await Groups.add(undefined, [], 'Created locally');
+
+        const uploadsBefore = gist.uploads;
+
+        await sync(Cloud.TRUST_LOCAL);
+
+        assert.equal(gist.uploads, uploadsBefore + 1);
+        assert.equal(groupOf(gist.read().groups, groupId).newTabContainer, 'cloud-container-default');
+    });
+
+    test('A tab without a container stays through a sync', async t => {
+        const {profile, background, gist, sync} = await startAddon(t);
+        const Groups = await background.import('/js/groups.js');
+        const tab = await background.browser.tabs.create({url: 'https://example.com/a', active: false});
+
+        await profile.settled();
+
+        const {id: groupId} = await Groups.add(undefined, [tab.id], 'On both sides');
+
+        await sync();
+
+        const cloudData = gist.read();
+
+        groupOf(cloudData.groups, groupId).title = 'Renamed on another device';
+        gist.write(cloudData);
+
+        const createsBefore = profile.calls('tabs.create').length;
+
+        await sync();
+
+        const openTabs = await background.browser.tabs.query({url: 'https://example.com/*'});
+
+        assert.deepEqual(openTabs.map(({id}) => id), [tab.id]);
+        assert.equal(profile.calls('tabs.create').length, createsBefore);
+    });
+});
+
+describe('A group the cloud removes keeps its containers', () => {
+    // the group in the storage after the cloud removed it, a trust-cloud sync ran and the removal was undone
+    async function removeByCloudAndUndo(addon, groupId) {
+        const {profile, background, gist, Cloud, sync} = addon;
+        const Groups = await background.import('/js/groups.js');
+
+        await sync();
+
+        const cloudData = gist.read();
+
+        cloudData.groups = cloudData.groups.filter(group => group.id !== groupId);
+        gist.write(cloudData);
+
+        await sync(Cloud.TRUST_CLOUD);
+
+        assert.equal(groupOf(profile.snapshot().storage.local.groups, groupId), undefined);
+
+        await Groups.restore(groupId);
+        await profile.settled();
+
+        return groupOf(profile.snapshot().storage.local.groups, groupId);
+    }
+
+    test('The removal of a group with a container is undone', async t => {
+        const addon = await startAddon(t);
+        const {profile, background} = addon;
+        const Groups = await background.import('/js/groups.js');
+        const {cookieStoreId: workId} = await background.browser.contextualIdentities.create({name: 'Work', icon: 'briefcase', color: 'orange'});
+
+        await profile.settled();
+
+        const {id: groupId} = await Groups.add(undefined, [], 'In Work');
+
+        await Groups.add(undefined, [], 'Kept');
+        await Groups.update(groupId, {newTabContainer: workId, catchTabContainers: [workId]});
+
+        const group = await removeByCloudAndUndo(addon, groupId);
+
+        assert.deepEqual([group.newTabContainer, group.catchTabContainers], [workId, [workId]]);
+    });
+
+    test('The removal of a group without a container is undone', async t => {
+        const addon = await startAddon(t);
+        const Groups = await addon.background.import('/js/groups.js');
+        const {id: groupId} = await Groups.add(undefined, [], 'Without a container');
+
+        await Groups.add(undefined, [], 'Kept');
+
+        const group = await removeByCloudAndUndo(addon, groupId);
+
+        assert.equal(group.newTabContainer, 'firefox-default');
+    });
 });
 
 describe('The sync tells a container by its name, color and icon', () => {
@@ -945,5 +1267,711 @@ describe('The sync tells a container by its name, color and icon', () => {
         const savedGroup = groupOf(profile.snapshot().storage.local.groups, groupId);
 
         assert.deepEqual([savedGroup.isArchive, savedGroup.tabs.map(tab => tab.cookieStoreId)], [true, [container.cookieStoreId]]);
+    });
+});
+
+describe('The cloud is uploaded only when its data differs', () => {
+    const TAB_KEYS = ['url', 'title', 'cookieStoreId', 'groupId', 'subGroupId', 'favIconUrl', 'thumbnail', 'lastAccessed', 'openerOffset'];
+
+    // the cloud put back as an upload of a device on an older major: the format `5.0` of the entries of the test
+    function putOlderCloud(gist, changeCloud = () => {}) {
+        const cloudData = {...toOldFormat(gist.read(), '5.0'), version: OLDER_VERSION};
+
+        changeCloud(cloudData);
+        gist.write(cloudData);
+    }
+
+    // the order of the spec `addon-data`, "A backup file holds its keys in one order"
+    async function assertKeysInOrder(t, cloudData) {
+        const settingKeys = Object.keys(await loadFreshData(t)).filter(key => key !== 'version' && key !== 'groups');
+        const groupKeys = Object.keys(await loadNewGroup(t, 'A new group'));
+        const inOrder = (object, keys) => keys.filter(key => Object.hasOwn(object, key));
+        const tabs = cloudData.groups.flatMap(group => group.tabs);
+
+        // the scene is whole
+        assert.equal(Object.keys(cloudData.defaultGroupProps).length > 1 && tabs.length > 1, true);
+
+        assert.deepEqual(Object.keys(cloudData), inOrder(cloudData, ['version', 'groups', ...settingKeys, 'containers']));
+        assert.deepEqual(Object.keys(cloudData.defaultGroupProps), inOrder(cloudData.defaultGroupProps, groupKeys));
+
+        for (const group of cloudData.groups) {
+            assert.deepEqual(Object.keys(group), inOrder(group, groupKeys));
+        }
+
+        for (const tab of tabs) {
+            assert.deepEqual(Object.keys(tab), inOrder(tab, TAB_KEYS));
+        }
+    }
+
+    for (const [trustName, trust] of TRUSTS) {
+        test(`A record whose keys stand in another order: ${trustName}`, async t => {
+            const {background, gist, Cloud, sync} = await startAddon(t);
+            const Groups = await background.import('/js/groups.js');
+
+            await Groups.add(undefined, [], 'On both sides');
+            await sync();
+
+            const cloudData = gist.read();
+
+            cloudData.groups = cloudData.groups.map(reversed);
+            gist.write(cloudData);
+
+            const uploadsBefore = gist.uploads;
+
+            await sync(Cloud[trust]);
+
+            assert.equal(gist.uploads, uploadsBefore);
+        });
+
+        test(`A setting whose value holds its keys in another order: ${trustName}`, async t => {
+            const {gist, Cloud, sync, settingsWrites} = await startAddon(t);
+
+            await sync();
+
+            const cloudData = gist.read();
+
+            assert.equal(Object.keys(cloudData.hotkeys[0]).length > 1, true);
+
+            cloudData.hotkeys = cloudData.hotkeys.map(reversed);
+            gist.write(cloudData);
+
+            const uploadsBefore = gist.uploads;
+
+            await sync(Cloud[trust]);
+
+            assert.equal(gist.uploads, uploadsBefore);
+            assert.deepEqual(settingsWrites(), []);
+        });
+    }
+
+    test('The sync after the one that migrated the cloud', async t => {
+        const {background, gist, Cloud, sync} = await startAddon(t, {}, {withEntriesOfTest: true});
+        const Groups = await background.import('/js/groups.js');
+
+        await Groups.add(undefined, [], 'On both sides');
+        await sync();
+        putOlderCloud(gist);
+
+        await sync(Cloud.TRUST_CLOUD);
+
+        const uploadsBefore = gist.uploads;
+
+        assert.equal(gist.read().version, MANIFEST.version);
+
+        await sync();
+
+        assert.equal(gist.uploads, uploadsBefore);
+    });
+
+    test('What a sync uploads', async t => {
+        // an archived group keeps its tabs in the storage
+        const group = await loadNewGroup(t, 'Reversed', {isArchive: true, tabs: [
+            reversed({url: 'https://example.com/a', title: 'A', lastAccessed: 5}),
+            reversed({url: 'https://example.com/b', title: 'B', lastAccessed: 6, openerOffset: -1}),
+        ]});
+        const {hotkeys} = await loadFreshData(t);
+        const {gist, sync} = await startAddon(t, {
+            defaultGroupProps: {isSticky: true, prependTitleToWindow: true, iconViewType: 'title'},
+            groups: [reversed(group)],
+            hotkeys: hotkeys.map(reversed),
+            browserSettings: {verticalTabs: true, newTabPosition: 'atEnd'},
+        });
+
+        await sync();
+
+        const cloudData = gist.read();
+
+        await assertKeysInOrder(t, cloudData);
+
+        assert.deepEqual(cloudData.hotkeys, hotkeys);
+        assert.equal(cloudData.hotkeys.length > 0, true);
+
+        for (const hotkey of cloudData.hotkeys) {
+            assert.deepEqual(Object.keys(hotkey), ['value', 'action', 'groupId']);
+        }
+
+        assert.deepEqual(cloudData.browserSettings, {newTabPosition: 'atEnd', verticalTabs: true});
+        assert.deepEqual(Object.keys(cloudData.browserSettings), ['newTabPosition', 'verticalTabs']);
+    });
+
+    test('What a trust-cloud sync uploads', async t => {
+        // the entry that renames `sticky` leaves `isSticky` last in the default group
+        const defaultGroupProps = {isSticky: true, muteTabsWhenGroupCloseAndRestoreWhenOpen: true};
+        const {profile, background, gist, Cloud, sync} = await startAddon(t, {defaultGroupProps}, {withEntriesOfTest: true});
+        const Groups = await background.import('/js/groups.js');
+        const tabs = await Promise.all(['a', 'b'].map(name => background.browser.tabs.create({url: `https://example.com/${name}`, active: false})));
+
+        await profile.settled();
+        await Groups.add(undefined, tabs.map(tab => tab.id), 'On both sides');
+        await sync();
+
+        putOlderCloud(gist, cloudData => {
+            for (const group of cloudData.groups) {
+                group.tabs = group.tabs.map(reversed);
+            }
+        });
+
+        await sync(Cloud.TRUST_CLOUD);
+
+        await assertKeysInOrder(t, gist.read());
+    });
+
+    test('A key the merge added', async t => {
+        const {gist, Cloud, sync} = await startAddon(t, {defaultGroupProps: {iconViewType: 'title', isSticky: true}});
+
+        await sync();
+        gist.write({...gist.read(), defaultGroupProps: {isSticky: true}});
+
+        await sync(Cloud.TRUST_LOCAL);
+
+        assert.deepEqual(Object.keys(gist.read().defaultGroupProps), ['iconViewType', 'isSticky']);
+    });
+});
+
+const ICON = 'data:image/png;base64,AAAA';
+const OTHER_ICON = 'data:image/png;base64,BBBB';
+
+// a group of two open tabs after its first sync. The first tab has `localIcon` and `thumbnail` when given; with
+// `isArchive` the group is archived before the sync, with `discarded` the browser has not loaded the tabs. `putCloud`
+// puts the cloud back after `change` changed the record of the first tab and of the group
+async function syncGroupOfTwoTabs(t, {stored = {}, isArchive = false, discarded = false, localIcon = null, thumbnail = null} = {}) {
+    const addon = await startAddon(t, stored);
+    const {profile, background, gist, sync} = addon;
+    const Groups = await background.import('/js/groups.js');
+    const Cache = await background.import('/js/cache.js');
+    const tabs = await Promise.all(['a', 'b'].map(name => background.browser.tabs.create({url: `https://example.com/${name}`, active: false, discarded})));
+
+    await profile.settled();
+
+    const {id: groupId} = await Groups.add(undefined, tabs.map(tab => tab.id), 'On both sides');
+
+    if (localIcon) {
+        await Cache.setTabFavIcon(tabs[0].id, localIcon);
+    }
+
+    if (thumbnail) {
+        await Cache.setTabThumbnail(tabs[0].id, thumbnail);
+    }
+
+    if (isArchive) {
+        await Groups.archiveToggle(groupId);
+        await profile.settled();
+    }
+
+    await sync();
+
+    return {
+        ...addon,
+        Groups,
+        Cache,
+        groupId,
+        tabIds: tabs.map(tab => tab.id),
+        putCloud(change) {
+            const cloudData = gist.read();
+            const record = groupOf(cloudData.groups, groupId);
+
+            change(record.tabs[0], record);
+            gist.write(cloudData);
+        },
+        cloudRecord: () => groupOf(gist.read().groups, groupId),
+        storedGroup: () => groupOf(profile.snapshot().storage.local.groups, groupId),
+        loadOpenTab: async () => (await Groups.load(groupId, true, {includeFavIconUrl: true})).group.tabs[0],
+    };
+}
+
+describe('The title and the icon of a tab are no difference', () => {
+    for (const isArchive of [false, true]) {
+        test(`Another title of a tab: ${isArchive ? 'an archived group' : 'a group that is not archived'}`, async t => {
+            const {gist, Cloud, sync, putCloud} = await syncGroupOfTwoTabs(t, {isArchive});
+
+            putCloud(cloudTab => {
+                cloudTab.title = 'The title on another device';
+            });
+
+            const uploadsBefore = gist.uploads;
+
+            await sync(Cloud.TRUST_LOCAL);
+
+            assert.equal(gist.uploads, uploadsBefore);
+        });
+    }
+
+    test('Another icon of a tab', async t => {
+        const {gist, Cloud, sync, putCloud, cloudRecord} = await syncGroupOfTwoTabs(t, {stored: {syncTabFavIcons: true}, localIcon: ICON});
+
+        assert.equal(cloudRecord().tabs[0].favIconUrl, ICON);
+
+        putCloud(cloudTab => {
+            cloudTab.favIconUrl = OTHER_ICON;
+        });
+
+        const uploadsBefore = gist.uploads;
+
+        await sync(Cloud.TRUST_LOCAL);
+
+        assert.equal(gist.uploads, uploadsBefore);
+    });
+
+    test('The icons are synced on another device only', async t => {
+        const {gist, Cloud, sync, putCloud} = await syncGroupOfTwoTabs(t, {stored: {syncTabFavIcons: false}});
+
+        putCloud(cloudTab => {
+            cloudTab.favIconUrl = ICON;
+        });
+
+        const uploadsBefore = gist.uploads;
+
+        await sync(Cloud.TRUST_LOCAL);
+
+        assert.equal(gist.uploads, uploadsBefore);
+    });
+
+    test('The icons are turned on', async t => {
+        const {profile, Cloud, PageSettings, sync, cloudRecord} = await syncGroupOfTwoTabs(t, {stored: {syncTabFavIcons: false}, localIcon: ICON});
+
+        assert.equal(cloudRecord().tabs[0].favIconUrl, undefined);
+
+        await PageSettings.save({syncTabFavIcons: true});
+        await profile.settled();
+
+        await sync(Cloud.TRUST_LOCAL);
+
+        assert.equal(cloudRecord().tabs[0].favIconUrl, ICON);
+    });
+
+    test('A tab of the cloud without a title', async t => {
+        const {Cloud, sync, putCloud, cloudRecord} = await syncGroupOfTwoTabs(t);
+        const localTitle = cloudRecord().tabs[0].title;
+
+        assert.equal(typeof localTitle, 'string');
+
+        putCloud(cloudTab => {
+            delete cloudTab.title;
+        });
+
+        await sync(Cloud.TRUST_LOCAL);
+
+        assert.equal(cloudRecord().tabs[0].title, localTitle);
+    });
+
+    test('A real change carries the titles', async t => {
+        const {Groups, Cloud, sync, groupId, putCloud, cloudRecord} = await syncGroupOfTwoTabs(t);
+        const localTitle = cloudRecord().tabs[0].title;
+
+        putCloud(cloudTab => {
+            cloudTab.title = 'The title on another device';
+        });
+        await Groups.update(groupId, {title: 'Renamed here'});
+
+        await sync(Cloud.TRUST_LOCAL);
+
+        const record = cloudRecord();
+
+        assert.deepEqual([record.title, record.tabs[0].title], ['Renamed here', localTitle]);
+    });
+
+    test('Another address under the same title', async t => {
+        const {Cloud, sync, putCloud, cloudRecord} = await syncGroupOfTwoTabs(t);
+
+        putCloud(cloudTab => {
+            cloudTab.url = 'https://example.com/on-another-device';
+        });
+
+        await sync(Cloud.TRUST_LOCAL);
+
+        assert.equal(cloudRecord().tabs[0].url, 'https://example.com/a');
+    });
+});
+
+describe('An archived tab takes the title and the icon of the cloud', () => {
+    test('The title of an archived tab', async t => {
+        const {Cloud, sync, putCloud, storedGroup} = await syncGroupOfTwoTabs(t, {isArchive: true, localIcon: OTHER_ICON});
+
+        putCloud(cloudTab => {
+            cloudTab.title = 'The title of the cloud';
+            cloudTab.favIconUrl = ICON;
+        });
+
+        await sync(Cloud.TRUST_CLOUD);
+
+        const [tab] = storedGroup().tabs;
+
+        assert.deepEqual([tab.title, tab.favIconUrl], ['The title of the cloud', ICON]);
+    });
+
+    test('An archived tab without an icon in the cloud', async t => {
+        const {Cloud, sync, cloudRecord, storedGroup} = await syncGroupOfTwoTabs(t, {isArchive: true, localIcon: ICON});
+
+        assert.equal(cloudRecord().tabs[0].favIconUrl, undefined);
+
+        await sync(Cloud.TRUST_CLOUD);
+
+        assert.equal(storedGroup().tabs[0].favIconUrl, ICON);
+    });
+
+    test('A group the cloud archives takes the icon of the cloud', async t => {
+        const {Cloud, sync, putCloud, storedGroup} = await syncGroupOfTwoTabs(t, {stored: {syncTabFavIcons: false}});
+
+        putCloud((cloudTab, record) => {
+            record.isArchive = true;
+            cloudTab.favIconUrl = ICON;
+        });
+
+        await sync(Cloud.TRUST_CLOUD);
+
+        const group = storedGroup();
+
+        assert.deepEqual([group.isArchive, group.tabs[0].favIconUrl], [true, ICON]);
+    });
+
+    test('A live tab keeps its title', async t => {
+        const {profile, Cloud, sync, tabIds, putCloud, storageWrites} = await syncGroupOfTwoTabs(t);
+
+        putCloud(cloudTab => {
+            cloudTab.title = 'The title of the cloud';
+        });
+
+        const readsBefore = profile.calls('tabs.get').length;
+
+        await sync(Cloud.TRUST_CLOUD);
+
+        // the pass over the tabs of a changed group reads every one of them
+        const readTabIds = profile.calls('tabs.get').slice(readsBefore).map(call => call.args[0]);
+
+        assert.deepEqual(storageWrites(), []);
+        assert.deepEqual(readTabIds.filter(tabId => tabIds.includes(tabId)), []);
+    });
+});
+
+describe('A tab without an icon takes the icon of the cloud', () => {
+    test('A tab without an icon', async t => {
+        const {page, Cloud, sync, putCloud, loadOpenTab} = await syncGroupOfTwoTabs(t, {stored: {syncTabFavIcons: false}, discarded: true});
+        const PageGroups = await page.import('/js/groups.js');
+        let toldTimes = 0;
+
+        putCloud(cloudTab => {
+            cloudTab.favIconUrl = ICON;
+        });
+        PageGroups.on('updated.all', () => toldTimes++);
+
+        await sync(Cloud.TRUST_CLOUD);
+
+        assert.deepEqual([(await loadOpenTab()).favIconUrl, toldTimes], [ICON, 1]);
+    });
+
+    test('A loaded tab without an icon', async t => {
+        const {Cloud, sync, putCloud, loadOpenTab, storageWrites} = await syncGroupOfTwoTabs(t);
+
+        putCloud(cloudTab => {
+            cloudTab.favIconUrl = ICON;
+        });
+
+        await sync(Cloud.TRUST_CLOUD);
+
+        assert.equal((await loadOpenTab()).favIconUrl, undefined);
+        assert.deepEqual(storageWrites(), []);
+    });
+
+    test('A tab with an icon of its own', async t => {
+        const {Cloud, sync, putCloud, loadOpenTab, storageWrites} = await syncGroupOfTwoTabs(t, {discarded: true, localIcon: OTHER_ICON});
+
+        putCloud(cloudTab => {
+            cloudTab.favIconUrl = ICON;
+        });
+
+        await sync(Cloud.TRUST_CLOUD);
+
+        assert.equal((await loadOpenTab()).favIconUrl, OTHER_ICON);
+        assert.deepEqual(storageWrites(), []);
+    });
+
+    test('An icon the add-on has not read yet', async t => {
+        const {Cache, Cloud, sync, tabIds, putCloud, loadOpenTab} = await syncGroupOfTwoTabs(t, {discarded: true, localIcon: OTHER_ICON});
+
+        // as a tab of a window opened anew: the icon is in the session, the cache has not read it
+        Cache.forgetTab(tabIds[0]);
+        putCloud(cloudTab => {
+            cloudTab.favIconUrl = ICON;
+        });
+
+        await sync(Cloud.TRUST_CLOUD);
+
+        assert.equal((await loadOpenTab()).favIconUrl, OTHER_ICON);
+    });
+
+    test('The sync after the icon is taken', async t => {
+        const {gist, Cloud, sync, putCloud, storageWrites} = await syncGroupOfTwoTabs(t, {discarded: true});
+
+        putCloud(cloudTab => {
+            cloudTab.favIconUrl = ICON;
+        });
+
+        await sync(Cloud.TRUST_CLOUD);
+
+        const uploadsBefore = gist.uploads;
+
+        await sync();
+
+        assert.equal(gist.uploads, uploadsBefore);
+        assert.deepEqual(storageWrites(), []);
+    });
+});
+
+describe('A group the cloud archives keeps what the device holds of its tabs', () => {
+    test('A group the cloud archives keeps the icons of its tabs', async t => {
+        const {Cloud, sync, putCloud, storedGroup} = await syncGroupOfTwoTabs(t, {stored: {syncTabFavIcons: false}, localIcon: ICON});
+
+        putCloud((cloudTab, record) => {
+            record.isArchive = true;
+        });
+
+        await sync(Cloud.TRUST_CLOUD);
+
+        const group = storedGroup();
+
+        assert.deepEqual([group.isArchive, group.tabs[0].favIconUrl], [true, ICON]);
+    });
+
+    test('A group the cloud archives keeps the thumbnails of its tabs', async t => {
+        const {Cloud, sync, putCloud, cloudRecord, storedGroup} = await syncGroupOfTwoTabs(t, {
+            stored: {showTabsWithThumbnailsInManageGroups: true},
+            thumbnail: ICON,
+        });
+
+        putCloud((cloudTab, record) => {
+            record.isArchive = true;
+        });
+
+        await sync(Cloud.TRUST_CLOUD);
+
+        const group = storedGroup();
+
+        assert.deepEqual([group.isArchive, group.tabs[0].thumbnail], [true, ICON]);
+        assert.deepEqual(cloudRecord().tabs.filter(tab => Object.hasOwn(tab, 'thumbnail')), []);
+    });
+});
+
+describe('A list of containers is synced with its order', () => {
+    // the containers of `names` are created in that order
+    async function startAddonWithContainers(t, names) {
+        const addon = await startAddon(t);
+        const {profile, background} = addon;
+        const idByName = new Map;
+
+        for (const name of names) {
+            const {cookieStoreId} = await background.browser.contextualIdentities.create({name, icon: 'briefcase', color: 'orange'});
+
+            idByName.set(name, cookieStoreId);
+        }
+
+        await profile.settled();
+
+        const nameById = new Map(Array.from(idByName, ([name, cookieStoreId]) => [cookieStoreId, name]));
+
+        return {
+            ...addon,
+            idOf: name => idByName.get(name),
+            localNames: cookieStoreIds => cookieStoreIds.map(cookieStoreId => nameById.get(cookieStoreId)),
+            cloudNames: (cloudData, cookieStoreIds) => cookieStoreIds.map(cookieStoreId => cloudData.containers[cookieStoreId].name),
+        };
+    }
+
+    // a group that catches the tabs of Work and Home, ticked in that order, after its first sync
+    async function syncGroupWithCatchContainers(t, containerNames) {
+        const addon = await startAddonWithContainers(t, containerNames);
+        const {profile, background, sync, idOf, localNames} = addon;
+        const Groups = await background.import('/js/groups.js');
+        const {id: groupId} = await Groups.add(undefined, [], 'On both sides');
+
+        await Groups.update(groupId, {catchTabContainers: [idOf('Work'), idOf('Home')]});
+        await sync();
+
+        return {
+            ...addon,
+            groupId,
+            localList: () => localNames(groupOf(profile.snapshot().storage.local.groups, groupId).catchTabContainers),
+        };
+    }
+
+    test('The same containers in another order', async t => {
+        const {gist, Cloud, sync, groupId, localList} = await syncGroupWithCatchContainers(t, ['Work', 'Home']);
+        const cloudData = gist.read();
+
+        groupOf(cloudData.groups, groupId).catchTabContainers.reverse();
+        gist.write(cloudData);
+
+        const uploadsBefore = gist.uploads;
+
+        await sync(Cloud.TRUST_CLOUD);
+        await sync();
+
+        assert.deepEqual(localList(), ['Home', 'Work']);
+        assert.equal(gist.uploads, uploadsBefore);
+    });
+
+    test('One more container in the cloud', async t => {
+        // Bank is the first container of the device and the last of the list
+        const {gist, Cloud, sync, groupId, localList} = await syncGroupWithCatchContainers(t, ['Bank', 'Work', 'Home']);
+        const cloudData = gist.read();
+        const record = groupOf(cloudData.groups, groupId);
+        const bankId = 'the-id-the-cloud-names-bank-by';
+
+        // another device ticked Bank
+        cloudData.containers[bankId] = {...cloudData.containers[record.catchTabContainers[0]], name: 'Bank', cookieStoreId: bankId};
+        record.catchTabContainers.push(bankId);
+        gist.write(cloudData);
+
+        const uploadsBefore = gist.uploads;
+
+        await sync(Cloud.TRUST_CLOUD);
+        await sync();
+
+        assert.deepEqual(localList(), ['Work', 'Home', 'Bank']);
+        assert.equal(gist.uploads, uploadsBefore);
+    });
+
+    for (const [trustName, trust] of TRUSTS) {
+        test(`The list of the default group in another order: ${trustName}`, async t => {
+            const {profile, gist, Cloud, PageSettings, sync, idOf, localNames, cloudNames} = await startAddonWithContainers(t, ['Work', 'Home']);
+
+            await PageSettings.save({defaultGroupProps: {excludeContainersForReOpen: [idOf('Work'), idOf('Home')]}});
+            await profile.settled();
+            await sync();
+
+            const cloudData = gist.read();
+
+            cloudData.defaultGroupProps.excludeContainersForReOpen.reverse();
+            gist.write(cloudData);
+
+            await sync(Cloud[trust]);
+
+            const cloudDataAfter = gist.read();
+            const localList = localNames(profile.snapshot().storage.local.defaultGroupProps.excludeContainersForReOpen);
+            const cloudList = cloudNames(cloudDataAfter, cloudDataAfter.defaultGroupProps.excludeContainersForReOpen);
+            const trustedList = trust === 'TRUST_CLOUD' ? ['Home', 'Work'] : ['Work', 'Home'];
+
+            assert.deepEqual([localList, cloudList], [trustedList, trustedList]);
+        });
+    }
+});
+
+describe('A sync that is asked to trust the cloud needs the cloud', () => {
+    test('The cloud is trusted and there is no gist', async t => {
+        const {gist, Cloud, runSync, storageWrites} = await startAddon(t);
+
+        const syncResult = await runSync(Cloud.TRUST_CLOUD);
+
+        assert.deepEqual(
+            [syncResult.ok, syncResult.error?.lang, syncResult.error?.message],
+            [false, 'githubNotFound', MESSAGES.githubNotFound?.message],
+        );
+        assert.equal(typeof syncResult.error.message, 'string');
+        assert.equal(gist.uploads, 0);
+        assert.deepEqual(storageWrites(), []);
+    });
+
+    test('A revision without the file of the sync', async t => {
+        const {profile, gist, Cloud, runSync, sync, storageWrites} = await startAddon(t);
+
+        await sync();
+        serveRevisionWithoutFile(profile);
+
+        const uploadsBefore = gist.uploads;
+
+        const syncResult = await runSync(Cloud.TRUST_CLOUD, 'the-revision-without-the-file');
+
+        assert.deepEqual([syncResult.ok, syncResult.error?.lang], [false, 'githubNotFound']);
+        assert.equal(gist.uploads, uploadsBefore);
+        assert.deepEqual(storageWrites(), []);
+    });
+
+    test('The local data is trusted and there is no gist', async t => {
+        const {profile, background, gist, Cloud, sync} = await startAddon(t);
+        const Groups = await background.import('/js/groups.js');
+        const tabs = await Promise.all(['a', 'b'].map(name => background.browser.tabs.create({url: `https://example.com/${name}`, active: false})));
+
+        await profile.settled();
+        await Groups.add(undefined, tabs.map(tab => tab.id), 'With open tabs');
+
+        await sync(Cloud.TRUST_LOCAL);
+
+        assert.equal(gist.uploads, 1);
+        assert.deepEqual(gist.read().groups.map(group => group.tabs.map(tab => Object.keys(tab))), [[['url', 'title'], ['url', 'title']]]);
+    });
+});
+
+describe('A group the cloud archives lets go of its window', () => {
+    // another device archived the group
+    function archiveInCloud(gist, groupId) {
+        const cloudData = gist.read();
+
+        groupOf(cloudData.groups, groupId).isArchive = true;
+        gist.write(cloudData);
+    }
+
+    test('The cloud archives a group loaded in a window', async t => {
+        const {profile, background, gist, Cloud, sync} = await startAddon(t);
+        const {browser} = background;
+        const Groups = await background.import('/js/groups.js');
+        const Cache = await background.import('/js/cache.js');
+        const groupTabs = await Promise.all(['a', 'b'].map(name => browser.tabs.create({url: `https://example.com/${name}`, active: false})));
+
+        await profile.settled();
+
+        const group = await Groups.add(undefined, groupTabs.map(tab => tab.id), 'Loaded in a window');
+        const [win] = await browser.windows.getAll({windowTypes: ['normal']});
+
+        await sync();
+
+        // the tabs of the window without a group get hidden
+        await Groups.apply(win.id, group.id);
+        await profile.settled();
+
+        const tabIdsWithoutGroup = (await browser.tabs.query({windowId: win.id, hidden: true})).map(tab => tab.id).toSorted();
+
+        assert.equal(tabIdsWithoutGroup.length > 0, true);
+
+        archiveInCloud(gist, group.id);
+
+        const unloaded = [];
+        const createsBefore = profile.calls('tabs.create').length;
+
+        Groups.on('unloaded', ({groupId, windowId}) => unloaded.push({groupId, windowId}));
+
+        await sync(Cloud.TRUST_CLOUD);
+
+        const tabsAfter = await browser.tabs.query({windowId: win.id});
+
+        assert.deepEqual(tabsAfter.filter(tab => !tab.hidden).map(tab => tab.id).toSorted(), tabIdsWithoutGroup);
+        assert.equal(tabsAfter.length, tabIdsWithoutGroup.length);
+        assert.equal(profile.calls('tabs.create').length, createsBefore);
+        assert.equal(Cache.getWindowGroup(win.id), undefined);
+        assert.deepEqual(unloaded, [{groupId: group.id, windowId: win.id}]);
+    });
+
+    test('The window holds the tabs of the group alone', async t => {
+        const {profile, background, gist, Cloud, sync} = await startAddon(t);
+        const {browser} = background;
+        const Groups = await background.import('/js/groups.js');
+        const win = await browser.windows.create({url: 'https://example.com/a'});
+
+        await profile.settled();
+
+        // every tab of the window joins the group, and the window loads it
+        const groupTabIds = new Set((await browser.tabs.query({windowId: win.id})).map(tab => tab.id));
+        const group = await Groups.add(undefined, Array.from(groupTabIds), 'Alone in its window');
+
+        await profile.settled();
+        await Groups.apply(win.id, group.id);
+        await profile.settled();
+
+        await sync();
+        archiveInCloud(gist, group.id);
+
+        await sync(Cloud.TRUST_CLOUD);
+
+        const tabsAfter = await browser.tabs.query({windowId: win.id});
+
+        assert.deepEqual(tabsAfter.map(tab => [groupTabIds.has(tab.id), tab.hidden]), [[false, false]]);
     });
 });

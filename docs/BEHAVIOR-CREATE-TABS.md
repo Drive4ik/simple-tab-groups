@@ -2754,6 +2754,61 @@ of the run.
 - after the new containers, hid: alive, container the removed container, hidden true, discarded true, status complete
 - tabs.create in the removed container: rejected - No cookie store exists with ID firefox-container-58
 
+### 73. IceCat names its default container `icecat-default` and its containers `icecat-container-N`; a `tabs.create` with `firefox-default` is refused there (R51.01–R51.03)
+
+From `round-51`, run in December 2026 on IceCat 153.9.0, Linux. A fact of that browser alone: the
+round runs in any browser and expects what was recorded for the browser of the run, told by the
+name and the vendor of `runtime.getBrowserInfo()`. No window scene; every call is a line of the
+log, with what it resolved or was refused with. The id of a container is printed without its
+number.
+
+- **The browser tells of itself** name `IceCat`, vendor `GNU`.
+- **A tab created without a `cookieStoreId` is in `icecat-default`**: the resolved object of
+  `tabs.create`, `tabs.get` and `tabs.query` agree, and the tab the window was opened with is in
+  the same store. `cookies.getAllCookieStores()` lists that store under the same name.
+- **The containers are `icecat-container-N`**: the four the profile came with, the stores the
+  cookies API lists for them, and a container the test created (R51.03). A tab created in that
+  container reports its id.
+- **`tabs.create({cookieStoreId: 'icecat-default'})` is taken**, the tab is in `icecat-default`.
+- **`tabs.create({cookieStoreId: 'firefox-default'})` is refused**: `Illegal cookieStoreId:
+  firefox-default`. The name of the default container of another browser is no name here.
+
+Tested exactly this: a profile with the four containers it came with, the tabs on `about:blank`,
+created by the background in a window of the test. What Firefox answers to `icecat-default` was
+not part of the run.
+
+R51.01:
+
+```text
+    0ms  action                          runtime.getBrowserInfo(), then tabs.create without a cookieStoreId, read three ways
+  127ms  runtime.getBrowserInfo          resolved  name "IceCat", vendor "GNU"
+  176ms  tabs.create({})                 resolved  cookieStoreId icecat-default
+  247ms  tabs.get                        resolved  cookieStoreId icecat-default
+  287ms  tabs.query({windowId})          resolved  cookieStoreId of every tab of the window: icecat-default, icecat-default
+    0ms  action                          cookies.getAllCookieStores(), contextualIdentities.query({})
+   16ms  cookies.getAllCookieStores      resolved  store ids: icecat-default, icecat-container-N, icecat-container-N; the store of the created tab: icecat-default
+   25ms  contextualIdentities.query({})  resolved  4 container(s), the shapes of their ids: icecat-container-N
+```
+
+R51.02:
+
+```text
+    0ms  action                tabs.create without a cookieStoreId - the name this browser gives
+   98ms  tabs.create({})       resolved  cookieStoreId icecat-default
+    0ms  action                tabs.create({cookieStoreId: 'icecat-default'}) - the name of this browser
+   11ms  tabs.create           resolved  cookieStoreId icecat-default
+    0ms  action                tabs.create({cookieStoreId: 'firefox-default'}) - a name of another browser
+    3ms  tabs.create           rejected  Illegal cookieStoreId: firefox-default
+```
+
+R51.03:
+
+```text
+    0ms  action                                       contextualIdentities.create, then tabs.create in that container
+  117ms  contextualIdentities.create                  resolved  cookieStoreId icecat-container-N
+  131ms  tabs.create({cookieStoreId: the container})  resolved  cookieStoreId icecat-container-N
+```
+
 ---
 
 ## Conclusions for the add-on
@@ -2935,6 +2990,14 @@ of the run.
   of the call makes `onUpdated` take the rename for a change of the user: `removed` of
   `Containers.on` goes out, and the handler of the groups takes a turn of its queue and
   reads every group for every temporary container.
+- **The names of the containers are the browser's, the default one too** (§73): IceCat gives
+  `icecat-default` and `icecat-container-N`, and refuses a tab in `firefox-default`. So the add-on
+  keeps the name of the default container per browser (`DEFAULT_COOKIE_STORE_ID` of
+  `constants.js`, by the name and the vendor the browser tells), never builds or reads the id of a
+  container by a prefix, and gives a name of a default container that comes from outside — a
+  backup, the cloud — the name of this browser before a tab is created with it
+  (`AddonData.useBrowserDefaultContainer`; `Tabs.create` takes any such name for its own default
+  one, `Containers.isDefault`). The cloud has a name of its own for it (`DESIGN-CLOUD-UPLOAD.md` §7).
 
 ## Open questions
 
